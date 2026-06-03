@@ -67,15 +67,19 @@ export default function ImportPageContent({ role }) {
     if (target === "Students") {
       sampleData = [
         {
+          Timestamp: "2026-06-03 09:30:00",
+          "Register Number": "22CS0001",
           "Roll Number": "21CS001",
-          "First Name": "John",
-          "Last Name": "Doe",
+          "First Name": "fname",
+          "Last Name": "lname",
           Email: "john.doe@sece.ac.in",
-          Phone: "9876543210",
-          "Department Code": "CSE",
-          Year: 3,
-          Section: "A",
+          "Personal Email": "my.email@gmail.com",
+          department: "CSE",
+          section: "A",
+          year: 3,
           CGPA: 8.5,
+          "Advisor Name": "Dr. name",
+          Phone: "9876543210",
         },
       ];
       fileName = "student_import_sample.xlsx";
@@ -624,10 +628,12 @@ export default function ImportPageContent({ role }) {
                   role === "advisor") && (
                   <>
                     <li className="flex gap-3">
-                      Roll Number, First Name, Last Name, Email
+                      Timestamp, Register Number, Roll Number, First Name,
+                      Last Name, Email
                     </li>
                     <li className="flex gap-3">
-                      Phone, Department Code, Year, Section, CGPA
+                      Personal Email, department, section, year, CGPA, Advisor
+                      Name, Phone
                     </li>
                   </>
                 )}
