@@ -2,7 +2,12 @@
 import { useState, useEffect } from "react";
 import { Icons } from "@/components/layout";
 import * as XLSX from "xlsx";
-import { createStudent } from "@/lib/services/studentService";
+import {
+  createStudent,
+  getStudentByRegNo,
+  getStudentByRollNo,
+  updateStudent,
+} from "@/lib/services/studentService";
 import { createFaculty, getFaculties } from "@/lib/services/facultyService";
 import { createEvent } from "@/lib/services/eventService";
 
@@ -177,6 +182,11 @@ export default function ImportPageContent({ role }) {
     return `${year}-${month}-${day}`;
   };
 
+  const parseYearValue = (value) => {
+    const parsed = parseInt(String(value ?? "").trim(), 10);
+    return Number.isNaN(parsed) ? null : parsed;
+  };
+
   const processImport = async () => {
     if (!file) return;
 
@@ -207,26 +217,114 @@ export default function ImportPageContent({ role }) {
           try {
             const item = jsonData[i];
             if (target === "Students") {
-              const firstName = item["First Name"] || "";
-              const lastName = item["Last Name"] || "";
+              const firstName = String(
+                getCellValue(item, ["First Name", "FirstName", "first_name"]),
+              ).trim();
+              const lastName = String(
+                getCellValue(item, ["Last Name", "LastName", "last_name"]),
+              ).trim();
               const fullName = `${firstName} ${lastName}`.trim();
 
-              await createStudent({
-                student_register_no: String(
-                  item["Roll Number"] || item.roll_no,
-                ), // Using Roll Number as fallback for Reg No if not present
-                roll_no: String(item["Roll Number"] || item.roll_no),
-                name: fullName || item.Name || item.name,
-                email: item.Email || item.email,
-                department:
-                  item["Department Code"] || item.Dept || item.department,
-                year: Number(item.Year || item.year),
-                section: item.Section || item.section || "A",
-                phone: item.Phone || "",
-                cgpa: item.CGPA !== undefined ? item.CGPA : null,
-                advisor_id: selectedAdvisorId || null,
-                status: "active",
-              });
+              // Prefer explicit Register Number, fall back to Roll Number
+                      const regNo = String(
+                        getCellValue(item, [
+                          "Register Number",
+                          "RegisterNumber",
+                          "Reg No",
+                          "RegNo",
+                          "student_register_no",
+                          "register_no",
+                        ]) || "",
+                      ).trim();
+
+                      const rollNo = String(
+                        getCellValue(item, [
+                          "Roll Number",
+                          "RollNumber",
+                          "roll_no",
+                          "RollNo",
+                        ]) || "",
+                      ).trim();
+
+                      const payload = {
+                        student_register_no: regNo || rollNo || "",
+                        roll_no: rollNo || regNo || "",
+                        name:
+                          fullName ||
+                          String(
+                            getCellValue(item, ["Name", "Full Name", "name"]),
+                          ).trim(),
+                        email: String(
+                          getCellValue(item, [
+                            "Email",
+                            "email",
+                            "Personal Email",
+                            "personal_email",
+                          ]),
+                        ).trim(),
+                        department: String(
+                          getCellValue(item, [
+                            "department",
+                            "Department",
+                            "Department Code",
+                            "Dept",
+                          ]),
+                        ).trim(),
+                        year: parseYearValue(
+                          getCellValue(item, ["year", "Year"]),
+                        ),
+                        section: String(
+                          getCellValue(item, ["section", "Section"]),
+                        ).trim() || "A",
+                        phone: String(
+                          getCellValue(item, ["Phone", "phone"]),
+                        ).trim(),
+                        cgpa: getCellValue(item, ["CGPA", "cgpa"]),
+                        advisor_id:
+                          (() => {
+                            if (selectedAdvisorId) return selectedAdvisorId;
+
+                            const advisorName = String(
+                              getCellValue(item, ["Advisor Name", "advisor_name"]),
+                            ).trim();
+                            if (!advisorName) return null;
+
+                            const normalizedAdvisorName = advisorName
+                              .toLowerCase()
+                              .replace(/\s+/g, " ");
+                            const matchedAdvisor = advisors.find((advisor) => {
+                              const candidateName = String(advisor.name || "")
+                                .trim()
+                                .toLowerCase()
+                                .replace(/\s+/g, " ");
+                              return candidateName === normalizedAdvisorName;
+                            });
+
+                            return matchedAdvisor?._id || matchedAdvisor?.$id || null;
+                          })(),
+                        status: "active",
+                      };
+
+                      if (!payload.year) {
+                        throw new Error(
+                          'Missing required student field "year"',
+                        );
+                      }
+              // Duplicate handling: update existing student if found by register or roll
+                      let existing = null;
+                      if (payload.student_register_no) {
+                        existing = await getStudentByRegNo(payload.student_register_no);
+                      }
+                      if (!existing && payload.roll_no) {
+                        existing = await getStudentByRollNo(payload.roll_no);
+                      }
+
+                      if (existing) {
+                        // Update existing record
+                        await updateStudent(existing.$id, payload);
+                      } else {
+                        await createStudent(payload);
+                      }
             } else if (target === "Faculty") {
               const firstName = item["First Name"] || "";
               const lastName = item["Last Name"] || "";
