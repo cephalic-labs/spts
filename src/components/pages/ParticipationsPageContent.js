@@ -10,6 +10,27 @@ import Pagination from "@/components/ui/Pagination";
 import { DEPARTMENTS_LIST } from "@/lib/dbConfig";
 import { usePaginatedData } from "@/lib/hooks/usePaginatedData";
 
+// Chart.js imports
+import {
+    Chart as ChartJS,
+    CategoryScale,
+    LinearScale,
+    BarElement,
+    Title,
+    Tooltip,
+    Legend,
+} from 'chart.js';
+import { Bar } from 'react-chartjs-2';
+
+ChartJS.register(
+    CategoryScale,
+    LinearScale,
+    BarElement,
+    Title,
+    Tooltip,
+    Legend
+);
+
 export default function ParticipationsPageContent({ role }) {
     const { user } = useAuth();
     const [filter, setFilter] = useState({
@@ -25,6 +46,194 @@ export default function ParticipationsPageContent({ role }) {
     const [eventsMap, setEventsMap] = useState({});
     const [studentMap, setStudentMap] = useState({});
     const [loadingDetails, setLoadingDetails] = useState(false);
+
+    // Leaderboard State
+    const [activeTab, setActiveTab] = useState("list");
+    const [leaderboardData, setLeaderboardData] = useState(null);
+    const [loadingLeaderboard, setLoadingLeaderboard] = useState(false);
+    const [leaderboardDeptFilter, setLeaderboardDeptFilter] = useState("All");
+
+    // Fetch and aggregate Leaderboard data
+    const fetchLeaderboardData = async () => {
+        setLoadingLeaderboard(true);
+        try {
+            let allDocs = [];
+            let offset = 0;
+            const limit = 100;
+            while (true) {
+                const res = await getEventParticipations({ status: "participated" }, limit, offset);
+                const docs = res.documents || [];
+                allDocs = [...allDocs, ...docs];
+                if (docs.length < limit || allDocs.length >= 5000) {
+                    break;
+                }
+                offset += limit;
+            }
+
+            const uniqueStudentIds = [...new Set(allDocs.map(d => d.student_id).filter(Boolean))];
+            const resolvedStudents = [];
+            const chunkSize = 100;
+            
+            // Fetch students in chunks of 100
+            for (let i = 0; i < uniqueStudentIds.length; i += chunkSize) {
+                const chunk = uniqueStudentIds.slice(i, i + chunkSize);
+                const studentsChunk = await getStudentsByIds(chunk);
+                resolvedStudents.push(...studentsChunk);
+            }
+
+            const localStudentMap = {};
+            resolvedStudents.forEach(s => {
+                localStudentMap[s.$id] = s;
+                if (s.appwrite_user_id) {
+                    localStudentMap[s.appwrite_user_id] = s;
+                }
+            });
+
+            // Handle Appwrite user ID references
+            const stillMissingIds = uniqueStudentIds.filter(id => !localStudentMap[id]);
+            if (stillMissingIds.length > 0) {
+                for (let i = 0; i < stillMissingIds.length; i += chunkSize) {
+                    const chunk = stillMissingIds.slice(i, i + chunkSize);
+                    const studentsChunk = await getStudentsByAppwriteUserIds(chunk, 100);
+                    studentsChunk.forEach(s => {
+                        localStudentMap[s.$id] = s;
+                        if (s.appwrite_user_id) {
+                            localStudentMap[s.appwrite_user_id] = s;
+                        }
+                    });
+                }
+            }
+
+            // Group by department and section
+            const deptSectionCounts = {};
+            DEPARTMENTS_LIST.forEach(dept => {
+                deptSectionCounts[dept] = { A: 0, B: 0, C: 0, D: 0, Other: 0 };
+            });
+
+            const studentCounts = {};
+
+            allDocs.forEach(part => {
+                const student = localStudentMap[part.student_id];
+                if (student) {
+                    const dept = student.department;
+                    const section = student.section || "Other";
+                    if (deptSectionCounts[dept]) {
+                        if (deptSectionCounts[dept][section] !== undefined) {
+                            deptSectionCounts[dept][section]++;
+                        } else {
+                            deptSectionCounts[dept]["Other"]++;
+                        }
+                    }
+
+                    const studentId = student.$id;
+                    studentCounts[studentId] = (studentCounts[studentId] || 0) + 1;
+                }
+            });
+
+            const rankings = Object.entries(studentCounts).map(([id, count]) => {
+                const student = localStudentMap[id];
+                return {
+                    id,
+                    count,
+                    name: student?.name || "Unknown Student",
+                    rollNo: student?.roll_no || "N/A",
+                    regNo: student?.student_register_no || "N/A",
+                    department: student?.department || "N/A",
+                    year: student?.year || "N/A",
+                    section: student?.section || "",
+                    email: student?.email || "",
+                };
+            }).sort((a, b) => b.count - a.count);
+
+            setLeaderboardData({
+                deptSectionCounts,
+                rankings
+            });
+        } catch (error) {
+            console.error("Failed to load leaderboard data:", error);
+        } finally {
+            setLoadingLeaderboard(false);
+        }
+    };
+
+    useEffect(() => {
+        if (activeTab === "leaderboard" && !leaderboardData) {
+            fetchLeaderboardData();
+        }
+    }, [activeTab, leaderboardData]);
+
+    const getChartData = () => {
+        if (!leaderboardData) return { labels: [], datasets: [] };
+        
+        const labels = DEPARTMENTS_LIST;
+        const sections = ["A", "B", "C", "D", "Other"];
+        const sectionColors = {
+            A: "rgba(16, 185, 129, 0.8)", // Emerald
+            B: "rgba(79, 70, 229, 0.8)",  // Indigo
+            C: "rgba(245, 158, 11, 0.8)",  // Amber
+            D: "rgba(244, 63, 94, 0.8)",   // Rose
+            Other: "rgba(100, 116, 139, 0.8)" // Slate
+        };
+        const sectionBorderColors = {
+            A: "#10B981",
+            B: "#4F46E5",
+            C: "#F59E0B",
+            D: "#F43F5E",
+            Other: "#64748B"
+        };
+
+        const datasets = sections.map(sec => {
+            const data = labels.map(dept => {
+                return leaderboardData?.deptSectionCounts?.[dept]?.[sec] || 0;
+            });
+            return {
+                label: sec === "Other" ? "Other Sections" : `Section ${sec}`,
+                data,
+                backgroundColor: sectionColors[sec],
+                borderColor: sectionBorderColors[sec],
+                borderWidth: 1,
+                borderRadius: 4,
+            };
+        });
+
+        return { labels, datasets };
+    };
+
+    const getFilteredRankings = () => {
+        if (!leaderboardData) return [];
+        return leaderboardDeptFilter === "All"
+            ? leaderboardData.rankings.slice(0, 10)
+            : leaderboardData.rankings.filter(r => r.department === leaderboardDeptFilter).slice(0, 10);
+    };
+
+    const chartOptions = {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+            legend: {
+                position: 'top',
+                labels: {
+                    usePointStyle: true,
+                    font: { family: 'Inter', size: 12 }
+                }
+            },
+            tooltip: {
+                backgroundColor: '#1E293B',
+                padding: 10,
+                cornerRadius: 8
+            }
+        },
+        scales: {
+            x: {
+                grid: { display: false }
+            },
+            y: {
+                grid: { color: '#F1F5F9' },
+                beginAtZero: true,
+                ticks: { precision: 0 }
+            }
+        }
+    };
 
     // Use refs to avoid putting maps in the useCallback dependency array (preventing infinite loops)
     const studentMapRef = useRef({});
@@ -177,200 +386,368 @@ export default function ParticipationsPageContent({ role }) {
                 </div>
             </div>
 
-            {/* Filters & Search */}
-            <div className="mb-6 flex flex-wrap items-center gap-4">
-                {/* Search Input */}
-                <div className="relative w-full sm:w-64">
-                    <input
-                        type="text"
-                        placeholder={`Search by ${filter.searchType}...`}
-                        className="w-full rounded-lg border border-gray-200 bg-white py-2 pr-4 pl-10 text-sm focus:ring-2 focus:ring-[#1E2761]/20 focus:outline-none"
-                        value={filter.search}
-                        onChange={(e) => setFilter(prev => ({ ...prev, search: e.target.value }))}
-                    />
-                    <div className="absolute top-1/2 left-3 -translate-y-1/2 text-gray-400">
-                        <Icons.Search />
-                    </div>
-                </div>
-
-                {/* Search Type Selector */}
-                <select
-                    className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm focus:ring-2 focus:ring-[#1E2761]/20 focus:outline-none"
-                    value={filter.searchType}
-                    onChange={(e) =>
-                        setFilter(prev => ({ ...prev, searchType: e.target.value, search: "" }))
-                    }
-                >
-                    <option value="name">Name</option>
-                    <option value="roll_no">Roll Number</option>
-                </select>
-
-                {/* Event Filter */}
-                <select
-                    className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm focus:ring-2 focus:ring-[#1E2761]/20 focus:outline-none max-w-xs"
-                    value={filter.event_id}
-                    onChange={(e) => setFilter(prev => ({ ...prev, event_id: e.target.value }))}
-                >
-                    <option value="">All Events</option>
-                    {eventsList.map((event) => (
-                        <option key={event.$id} value={event.$id}>
-                            {event.event_name}
-                        </option>
-                    ))}
-                </select>
-
-                {/* Department Filter */}
-                <select
-                    className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm focus:ring-2 focus:ring-[#1E2761]/20 focus:outline-none"
-                    value={filter.department}
-                    onChange={(e) => setFilter(prev => ({ ...prev, department: e.target.value }))}
-                >
-                    <option value="">All Departments</option>
-                    {DEPARTMENTS_LIST.map((dept) => (
-                        <option key={dept} value={dept}>
-                            {dept}
-                        </option>
-                    ))}
-                </select>
-
-                {/* Year Filter */}
-                <select
-                    className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm focus:ring-2 focus:ring-[#1E2761]/20 focus:outline-none"
-                    value={filter.year}
-                    onChange={(e) => setFilter(prev => ({ ...prev, year: e.target.value }))}
-                >
-                    <option value="">All Years</option>
-                    <option value="1">1st Year</option>
-                    <option value="2">2nd Year</option>
-                    <option value="3">3rd Year</option>
-                    <option value="4">4th Year</option>
-                </select>
-
-                {/* Section Filter */}
-                <select
-                    className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm focus:ring-2 focus:ring-[#1E2761]/20 focus:outline-none"
-                    value={filter.section}
-                    onChange={(e) => setFilter(prev => ({ ...prev, section: e.target.value }))}
-                >
-                    <option value="">All Sections</option>
-                    <option value="A">Section A</option>
-                    <option value="B">Section B</option>
-                    <option value="C">Section C</option>
-                    <option value="D">Section D</option>
-                </select>
-
-                {/* Clear Filters Button */}
-                {(filter.search || filter.event_id || filter.department || filter.year || filter.section) && (
+            {/* Tabs */}
+            <div className="mb-6 border-b border-gray-200">
+                <div className="flex gap-6">
                     <button
-                        onClick={() => setFilter({
-                            event_id: "",
-                            department: "",
-                            year: "",
-                            section: "",
-                            search: "",
-                            searchType: "name",
-                        })}
-                        className="text-xs font-bold text-[#1E2761] hover:underline"
+                        onClick={() => setActiveTab("list")}
+                        className={`pb-3 text-sm font-semibold transition-colors relative ${
+                            activeTab === "list"
+                                ? "text-[#1E2761] border-b-2 border-[#1E2761]"
+                                : "text-gray-500 hover:text-gray-700"
+                        }`}
                     >
-                        Clear All
+                        Participations List
                     </button>
-                )}
+                    <button
+                        onClick={() => setActiveTab("leaderboard")}
+                        className={`pb-3 text-sm font-semibold transition-colors relative ${
+                            activeTab === "leaderboard"
+                                ? "text-[#1E2761] border-b-2 border-[#1E2761]"
+                                : "text-gray-500 hover:text-gray-700"
+                        }`}
+                    >
+                        Leaderboard
+                    </button>
+                </div>
             </div>
 
-            {/* Table / List View */}
-            <div className="overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-sm">
-                {loading && participations.length === 0 ? (
-                    <div className="flex items-center justify-center py-20">
-                        <div className="h-8 w-8 animate-spin rounded-full border-4 border-[#1E2761] border-t-transparent"></div>
-                    </div>
-                ) : participations.length === 0 ? (
-                    <div className="p-12 text-center">
-                        <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-gray-100 text-gray-400">
-                            <Icons.Clipboard />
+            {activeTab === "list" ? (
+                <>
+                    {/* Filters & Search */}
+                    <div className="mb-6 flex flex-wrap items-center gap-4">
+                        {/* Search Input */}
+                        <div className="relative w-full sm:w-64">
+                            <input
+                                type="text"
+                                placeholder={`Search by ${filter.searchType}...`}
+                                className="w-full rounded-lg border border-gray-200 bg-white py-2 pr-4 pl-10 text-sm focus:ring-2 focus:ring-[#1E2761]/20 focus:outline-none"
+                                value={filter.search}
+                                onChange={(e) => setFilter(prev => ({ ...prev, search: e.target.value }))}
+                            />
+                            <div className="absolute top-1/2 left-3 -translate-y-1/2 text-gray-400">
+                                <Icons.Search />
+                            </div>
                         </div>
-                        <h3 className="mb-2 text-lg font-bold text-gray-700">No Participations Found</h3>
-                        <p className="text-gray-500">
-                            Try adjusting your search criteria or filters.
-                        </p>
-                    </div>
-                ) : (
-                    <div className="overflow-x-auto">
-                        <table className="w-full min-w-[800px]">
-                            <thead className="border-b border-gray-100 bg-[#F8F9FA]">
-                                <tr>
-                                    <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
-                                        Reg No / Roll No
-                                    </th>
-                                    <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
-                                        Student Name
-                                    </th>
-                                    <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
-                                        Department/Year
-                                    </th>
-                                    <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
-                                        Event Name
-                                    </th>
-                                    <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
-                                        Status
-                                    </th>
-                                    <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
-                                        Date
-                                    </th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-gray-50">
-                                {participations.map((part) => {
-                                    const student = getStudentInfo(part.student_id);
-                                    return (
-                                        <tr key={part.$id} className="transition-colors hover:bg-gray-50">
-                                            <td className="px-6 py-4 text-sm font-medium text-gray-600">
-                                                <div>{student.student_register_no}</div>
-                                                <div className="text-xs text-gray-400">{student.roll_no}</div>
-                                            </td>
-                                            <td className="px-6 py-4">
-                                                <div className="text-sm font-bold text-gray-800">
-                                                    {student.name}
-                                                </div>
-                                                <div className="text-xs text-gray-400">
-                                                    {student.email || ""}
-                                                </div>
-                                            </td>
-                                            <td className="px-6 py-4 text-sm text-gray-600">
-                                                {student.department} / {student.year ? `${student.year} Year` : ""}
-                                                {student.section ? ` - ${student.section}` : ""}
-                                            </td>
-                                            <td className="px-6 py-4 text-sm font-semibold text-gray-800">
-                                                {getEventName(part.event_id)}
-                                            </td>
-                                            <td className="px-6 py-4">
-                                                <span className={`inline-flex rounded-full px-2.5 py-1 text-[10px] font-black uppercase tracking-wider ${
-                                                    part.status === "participated"
-                                                        ? "bg-emerald-100 text-emerald-700"
-                                                        : "bg-red-100 text-red-700"
-                                                }`}>
-                                                    {part.status}
-                                                </span>
-                                            </td>
-                                            <td className="px-6 py-4 text-xs text-gray-400">
-                                                {part.$createdAt ? new Date(part.$createdAt).toLocaleDateString() : "N/A"}
-                                            </td>
-                                        </tr>
-                                    );
-                                })}
-                            </tbody>
-                        </table>
-                    </div>
-                )}
 
-                {participations.length > 0 && (
-                    <Pagination
-                        currentPage={currentPage}
-                        totalItems={totalParticipations}
-                        itemsPerPage={50}
-                        onPageChange={setCurrentPage}
-                    />
-                )}
-            </div>
+                        {/* Search Type Selector */}
+                        <select
+                            className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm focus:ring-2 focus:ring-[#1E2761]/20 focus:outline-none"
+                            value={filter.searchType}
+                            onChange={(e) =>
+                                setFilter(prev => ({ ...prev, searchType: e.target.value, search: "" }))
+                            }
+                        >
+                            <option value="name">Name</option>
+                            <option value="roll_no">Roll Number</option>
+                        </select>
+
+                        {/* Event Filter */}
+                        <select
+                            className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm focus:ring-2 focus:ring-[#1E2761]/20 focus:outline-none max-w-xs"
+                            value={filter.event_id}
+                            onChange={(e) => setFilter(prev => ({ ...prev, event_id: e.target.value }))}
+                        >
+                            <option value="">All Events</option>
+                            {eventsList.map((event) => (
+                                <option key={event.$id} value={event.$id}>
+                                    {event.event_name}
+                                </option>
+                            ))}
+                        </select>
+
+                        {/* Department Filter */}
+                        <select
+                            className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm focus:ring-2 focus:ring-[#1E2761]/20 focus:outline-none"
+                            value={filter.department}
+                            onChange={(e) => setFilter(prev => ({ ...prev, department: e.target.value }))}
+                        >
+                            <option value="">All Departments</option>
+                            {DEPARTMENTS_LIST.map((dept) => (
+                                <option key={dept} value={dept}>
+                                    {dept}
+                                </option>
+                            ))}
+                        </select>
+
+                        {/* Year Filter */}
+                        <select
+                            className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm focus:ring-2 focus:ring-[#1E2761]/20 focus:outline-none"
+                            value={filter.year}
+                            onChange={(e) => setFilter(prev => ({ ...prev, year: e.target.value }))}
+                        >
+                            <option value="">All Years</option>
+                            <option value="1">1st Year</option>
+                            <option value="2">2nd Year</option>
+                            <option value="3">3rd Year</option>
+                            <option value="4">4th Year</option>
+                        </select>
+
+                        {/* Section Filter */}
+                        <select
+                            className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm focus:ring-2 focus:ring-[#1E2761]/20 focus:outline-none"
+                            value={filter.section}
+                            onChange={(e) => setFilter(prev => ({ ...prev, section: e.target.value }))}
+                        >
+                            <option value="">All Sections</option>
+                            <option value="A">Section A</option>
+                            <option value="B">Section B</option>
+                            <option value="C">Section C</option>
+                            <option value="D">Section D</option>
+                        </select>
+
+                        {/* Clear Filters Button */}
+                        {(filter.search || filter.event_id || filter.department || filter.year || filter.section) && (
+                            <button
+                                onClick={() => setFilter({
+                                    event_id: "",
+                                    department: "",
+                                    year: "",
+                                    section: "",
+                                    search: "",
+                                    searchType: "name",
+                                })}
+                                className="text-xs font-bold text-[#1E2761] hover:underline"
+                            >
+                                Clear All
+                            </button>
+                        )}
+                    </div>
+
+                    {/* Table / List View */}
+                    <div className="overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-sm">
+                        {loading && participations.length === 0 ? (
+                            <div className="flex items-center justify-center py-20">
+                                <div className="h-8 w-8 animate-spin rounded-full border-4 border-[#1E2761] border-t-transparent"></div>
+                            </div>
+                        ) : participations.length === 0 ? (
+                            <div className="p-12 text-center">
+                                <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-gray-100 text-gray-400">
+                                    <Icons.Clipboard />
+                                </div>
+                                <h3 className="mb-2 text-lg font-bold text-gray-700">No Participations Found</h3>
+                                <p className="text-gray-500">
+                                    Try adjusting your search criteria or filters.
+                                </p>
+                            </div>
+                        ) : (
+                            <div className="overflow-x-auto">
+                                <table className="w-full min-w-[800px]">
+                                    <thead className="border-b border-gray-100 bg-[#F8F9FA]">
+                                        <tr>
+                                            <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
+                                                Reg No / Roll No
+                                            </th>
+                                            <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
+                                                Student Name
+                                            </th>
+                                            <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
+                                                Department/Year
+                                            </th>
+                                            <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
+                                                Event Name
+                                            </th>
+                                            <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
+                                                Status
+                                            </th>
+                                            <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
+                                                Date
+                                            </th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-gray-50">
+                                        {participations.map((part) => {
+                                            const student = getStudentInfo(part.student_id);
+                                            return (
+                                                <tr key={part.$id} className="transition-colors hover:bg-gray-50">
+                                                    <td className="px-6 py-4 text-sm font-medium text-gray-600">
+                                                        <div>{student.student_register_no}</div>
+                                                        <div className="text-xs text-gray-400">{student.roll_no}</div>
+                                                    </td>
+                                                    <td className="px-6 py-4">
+                                                        <div className="text-sm font-bold text-gray-800">
+                                                            {student.name}
+                                                        </div>
+                                                        <div className="text-xs text-gray-400">
+                                                            {student.email || ""}
+                                                        </div>
+                                                    </td>
+                                                    <td className="px-6 py-4 text-sm text-gray-600">
+                                                        {student.department} / {student.year ? `${student.year} Year` : ""}
+                                                        {student.section ? ` - ${student.section}` : ""}
+                                                    </td>
+                                                    <td className="px-6 py-4 text-sm font-semibold text-gray-800">
+                                                        {getEventName(part.event_id)}
+                                                    </td>
+                                                    <td className="px-6 py-4">
+                                                        <span className={`inline-flex rounded-full px-2.5 py-1 text-[10px] font-black uppercase tracking-wider ${
+                                                            part.status === "participated"
+                                                                ? "bg-emerald-100 text-emerald-700"
+                                                                : "bg-red-100 text-red-700"
+                                                        }`}>
+                                                            {part.status}
+                                                        </span>
+                                                    </td>
+                                                    <td className="px-6 py-4 text-xs text-gray-400">
+                                                        {part.$createdAt ? new Date(part.$createdAt).toLocaleDateString() : "N/A"}
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+
+                        {participations.length > 0 && (
+                            <Pagination
+                                currentPage={currentPage}
+                                totalItems={totalParticipations}
+                                itemsPerPage={50}
+                                onPageChange={setCurrentPage}
+                            />
+                        )}
+                    </div>
+                </>
+            ) : (
+                <div className="space-y-6">
+                    {loadingLeaderboard ? (
+                        <div className="flex flex-col items-center justify-center py-20 bg-white rounded-2xl border border-gray-100 shadow-sm">
+                            <div className="h-8 w-8 animate-spin rounded-full border-4 border-[#1E2761] border-t-transparent mb-4"></div>
+                            <p className="text-sm text-gray-500">Aggregating participation data and generating stats...</p>
+                        </div>
+                    ) : !leaderboardData ? (
+                        <div className="p-12 text-center bg-white rounded-2xl border border-gray-100 shadow-sm">
+                            <h3 className="mb-2 text-lg font-bold text-gray-700">Failed to load leaderboard</h3>
+                            <button
+                                onClick={fetchLeaderboardData}
+                                className="mt-4 rounded-lg bg-[#1E2761] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1E2761]/90"
+                            >
+                                Retry
+                            </button>
+                        </div>
+                    ) : (
+                        <>
+                            {/* Bar Chart Section */}
+                            <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-6">
+                                <div className="mb-6 flex justify-between items-center">
+                                    <div>
+                                        <h2 className="text-lg font-bold text-gray-800">Participation Analytics</h2>
+                                        <p className="text-sm text-gray-500 mt-1">Total participations grouped by Department and Section</p>
+                                    </div>
+                                    <button
+                                        onClick={fetchLeaderboardData}
+                                        className="flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-1.5 text-xs font-semibold text-gray-600 hover:bg-gray-50"
+                                    >
+                                        Refresh Data
+                                    </button>
+                                </div>
+                                <div className="h-[350px] w-full">
+                                    <Bar data={getChartData()} options={chartOptions} />
+                                </div>
+                            </div>
+
+                            {/* Top Students Section */}
+                            <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+                                <div className="p-6 border-b border-gray-100 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                                    <div>
+                                        <h2 className="text-lg font-bold text-gray-800">Student Leaderboard</h2>
+                                        <p className="text-sm text-gray-500 mt-1">Top performing students based on participation count</p>
+                                    </div>
+                                    <div className="flex items-center gap-3">
+                                        <span className="text-xs font-semibold text-gray-500">Filter Department:</span>
+                                        <select
+                                            value={leaderboardDeptFilter}
+                                            onChange={(e) => setLeaderboardDeptFilter(e.target.value)}
+                                            className="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 focus:ring-2 focus:ring-[#1E2761]/20 focus:outline-none"
+                                        >
+                                            <option value="All">All Departments</option>
+                                            {DEPARTMENTS_LIST.map(dept => (
+                                                <option key={dept} value={dept}>{dept}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                </div>
+
+                                {getFilteredRankings().length === 0 ? (
+                                    <div className="p-12 text-center">
+                                        <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-gray-100 text-gray-400">
+                                            <Icons.Clipboard />
+                                        </div>
+                                        <h3 className="mb-2 text-md font-bold text-gray-700">No Rankings Available</h3>
+                                        <p className="text-xs text-gray-500">
+                                            {leaderboardDeptFilter === "All" ? "No student participation data found." : `No participations in department ${leaderboardDeptFilter}.`}
+                                        </p>
+                                    </div>
+                                ) : (
+                                    <div className="overflow-x-auto">
+                                        <table className="w-full min-w-[700px]">
+                                            <thead className="border-b border-gray-100 bg-[#F8F9FA]">
+                                                <tr>
+                                                    <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase w-20">
+                                                        Rank
+                                                    </th>
+                                                    <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
+                                                        Student Name
+                                                    </th>
+                                                    <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
+                                                        Reg No / Roll No
+                                                    </th>
+                                                    <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
+                                                        Department / Year
+                                                    </th>
+                                                    <th className="px-6 py-4 text-center text-xs font-bold tracking-wider text-gray-500 uppercase w-32">
+                                                        Participations
+                                                    </th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-gray-50">
+                                                {getFilteredRankings().map((rank, index) => {
+                                                    const rankNum = index + 1;
+                                                    let rankBadge = null;
+                                                    if (rankNum === 1) {
+                                                        rankBadge = <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-amber-100 text-amber-700 font-extrabold text-xs">🥇</span>;
+                                                    } else if (rankNum === 2) {
+                                                        rankBadge = <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-slate-200 text-slate-700 font-extrabold text-xs">🥈</span>;
+                                                    } else if (rankNum === 3) {
+                                                        rankBadge = <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-orange-100 text-orange-700 font-extrabold text-xs">🥉</span>;
+                                                    } else {
+                                                        rankBadge = <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-gray-100 text-gray-600 font-bold text-xs">{rankNum}</span>;
+                                                    }
+                                                    return (
+                                                        <tr key={rank.id} className="transition-colors hover:bg-gray-50">
+                                                            <td className="px-6 py-4 text-center">
+                                                                {rankBadge}
+                                                            </td>
+                                                            <td className="px-6 py-4">
+                                                                <div className="text-sm font-bold text-gray-800">{rank.name}</div>
+                                                                <div className="text-xs text-gray-400">{rank.email}</div>
+                                                            </td>
+                                                            <td className="px-6 py-4 text-sm font-medium text-gray-600">
+                                                                <div>{rank.regNo}</div>
+                                                                <div className="text-xs text-gray-400">{rank.rollNo}</div>
+                                                            </td>
+                                                            <td className="px-6 py-4 text-sm text-gray-600">
+                                                                {rank.department} / {rank.year ? `${rank.year} Year` : ""}
+                                                                {rank.section ? ` - ${rank.section}` : ""}
+                                                            </td>
+                                                            <td className="px-6 py-4 text-center">
+                                                                <span className="inline-flex items-center justify-center px-3 py-1 rounded-full bg-[#1E2761]/10 text-[#1E2761] font-bold text-sm">
+                                                                    {rank.count}
+                                                                </span>
+                                                            </td>
+                                                        </tr>
+                                                    );
+                                                })}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                )}
+                            </div>
+                        </>
+                    )}
+                </div>
+            )}
         </div>
     );
 }
