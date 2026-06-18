@@ -269,6 +269,28 @@ export async function decrementParticipationCount(eventId, maxRetries = 3) {
  */
 export async function deleteEvent(eventId) {
   try {
+    // Delete all participation records associated with this event
+    let participationsResponse;
+    do {
+      participationsResponse = await databases.listDocuments(
+        DATABASE_ID,
+        COLLECTIONS.EVENT_PARTICIPATIONS,
+        [Query.equal("event_id", eventId), Query.limit(100)]
+      );
+      if (participationsResponse.documents.length > 0) {
+        await Promise.all(
+          participationsResponse.documents.map((doc) =>
+            databases.deleteDocument(
+              DATABASE_ID,
+              COLLECTIONS.EVENT_PARTICIPATIONS,
+              doc.$id
+            )
+          )
+        );
+      }
+    } while (participationsResponse.documents.length > 0);
+
+    // Delete the event itself
     await databases.deleteDocument(DATABASE_ID, COLLECTIONS.EVENTS, eventId);
   } catch (error) {
     secureLog.error("Error deleting event:", error);
