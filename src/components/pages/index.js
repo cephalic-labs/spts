@@ -6,6 +6,7 @@ export { default as StudentsPageContent } from './StudentsPageContent';
 export { default as FacultyPageContent } from './FacultyPageContent';
 export { default as SettingsPageContent } from './SettingsPageContent';
 export { default as ImportPageContent } from './ImportPageContent';
+export { default as ParticipationsPageContent } from './ParticipationsPageContent';
 export { default as CreateODModal } from './CreateODModal';
 export { default as ODDetailsModal } from './ODDetailsModal';
 export { default as AddStudentModal } from './AddStudentModal';

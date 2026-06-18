@@ -10,7 +10,8 @@ import {
     StudentsPageContent,
     FacultyPageContent,
     SettingsPageContent,
-    ImportPageContent
+    ImportPageContent,
+    ParticipationsPageContent
 } from "@/components/pages";
 
 // Required for static export - generates all sub-pages at build time
@@ -52,6 +53,8 @@ export default async function CatchAllPage({ params }) {
                 return <ApprovalsPageContent role={role} />;
             case "students":
                 return <StudentsPageContent role={role} />;
+            case "participations":
+                return <ParticipationsPageContent role={role} />;
             case "faculty":
                 return <FacultyPageContent role={role} />;
             case "admins":
