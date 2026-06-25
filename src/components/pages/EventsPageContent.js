@@ -211,7 +211,7 @@ export default function EventsPageContent({ role }) {
   };
 
   const canCreateEvent = ADMIN_COORDINATOR_ROLES.includes(role);
-  const canManageEvents = ADMIN_ROLES.includes(role);
+  const canManageEvents = ADMIN_COORDINATOR_ROLES.includes(role);
   const canSelfReportParticipation = role === "student" && Boolean(user?.$id);
 
   if (loading) {

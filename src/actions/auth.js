@@ -86,7 +86,7 @@ export async function assignUserRole(userId, email) {
             }
 
             // Normalize role from DB
-            let roles = ["faculty"]; // Default role if mapping fails? No, better to stick to DB roles if possible.
+            let roles = ["mentor"]; // Default role if mapping fails? No, better to stick to DB roles if possible.
             let dbRoles = faculty.role;
 
             if (!Array.isArray(dbRoles)) {
