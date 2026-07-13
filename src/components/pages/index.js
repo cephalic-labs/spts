@@ -1,6 +1,7 @@
 // Export all page content components
 export { default as EventsPageContent } from './EventsPageContent';
 export { default as SubmissionsPageContent } from './SubmissionsPageContent';
+export { default as RequestsPageContent } from './RequestsPageContent';
 export { default as ApprovalsPageContent } from './ApprovalsPageContent';
 export { default as StudentsPageContent } from './StudentsPageContent';
 export { default as FacultyPageContent } from './FacultyPageContent';

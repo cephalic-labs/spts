@@ -4,11 +4,16 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { useAuth } from "@/lib/AuthContext";
 import { getEventParticipations } from "@/lib/services/eventParticipationService";
 import { getEvents, getEventsByIds } from "@/lib/services/eventService";
-import { getStudentsByIds, getStudentsByAppwriteUserIds } from "@/lib/services/studentService";
+import { getStudentsByIds, getStudentsByAppwriteUserIds, getStudents } from "@/lib/services/studentService";
 import { Icons } from "@/components/layout";
 import Pagination from "@/components/ui/Pagination";
 import { DEPARTMENTS_LIST } from "@/lib/dbConfig";
 import { usePaginatedData } from "@/lib/hooks/usePaginatedData";
+import { client } from "@/lib/appwrite";
+import { Storage } from "appwrite";
+
+const storage = new Storage(client);
+const BUCKET_ID = "sece-spts";
 
 // Chart.js imports
 import {
@@ -49,69 +54,66 @@ export default function ParticipationsPageContent({ role }) {
 
     // Leaderboard State
     const [activeTab, setActiveTab] = useState("list");
+    const [leaderboardSubTab, setLeaderboardSubTab] = useState("performers");
     const [leaderboardData, setLeaderboardData] = useState(null);
     const [loadingLeaderboard, setLoadingLeaderboard] = useState(false);
     const [leaderboardDeptFilter, setLeaderboardDeptFilter] = useState("All");
-
+ 
     // Fetch and aggregate Leaderboard data
     const fetchLeaderboardData = async () => {
         setLoadingLeaderboard(true);
         try {
-            let allDocs = [];
-            let offset = 0;
+            // 1. Fetch all completed participations in parallel batches (status = participated)
             const limit = 100;
-            while (true) {
-                const res = await getEventParticipations({ status: "participated" }, limit, offset);
-                const docs = res.documents || [];
-                allDocs = [...allDocs, ...docs];
-                if (docs.length < limit || allDocs.length >= 5000) {
-                    break;
-                }
-                offset += limit;
-            }
-
-            const uniqueStudentIds = [...new Set(allDocs.map(d => d.student_id).filter(Boolean))];
-            const resolvedStudents = [];
-            const chunkSize = 100;
+            const firstPartRes = await getEventParticipations({ status: "participated" }, limit, 0);
+            let allDocs = [...(firstPartRes.documents || [])];
+            const totalParts = firstPartRes.total || 0;
             
-            // Fetch students in chunks of 100
-            for (let i = 0; i < uniqueStudentIds.length; i += chunkSize) {
-                const chunk = uniqueStudentIds.slice(i, i + chunkSize);
-                const studentsChunk = await getStudentsByIds(chunk);
-                resolvedStudents.push(...studentsChunk);
+            if (totalParts > limit) {
+                const partPromises = [];
+                for (let offset = limit; offset < Math.min(totalParts, 5000); offset += limit) {
+                    partPromises.push(getEventParticipations({ status: "participated" }, limit, offset));
+                }
+                const partResults = await Promise.all(partPromises);
+                partResults.forEach(res => {
+                    allDocs = [...allDocs, ...(res.documents || [])];
+                });
             }
+ 
+            // 2. Fetch all students in parallel batches to calculate nil participations
+            const studentLimit = 100;
+            const firstStudentRes = await getStudents({}, studentLimit, 0);
+            let allStudents = [...(firstStudentRes.documents || [])];
+            const totalStudents = firstStudentRes.total || 0;
 
+            if (totalStudents > studentLimit) {
+                const studentPromises = [];
+                for (let offset = studentLimit; offset < Math.min(totalStudents, 5000); offset += studentLimit) {
+                    studentPromises.push(getStudents({}, studentLimit, offset));
+                }
+                const studentResults = await Promise.all(studentPromises);
+                studentResults.forEach(res => {
+                    allStudents = [...allStudents, ...(res.documents || [])];
+                });
+            }
+ 
             const localStudentMap = {};
-            resolvedStudents.forEach(s => {
+            allStudents.forEach(s => {
                 localStudentMap[s.$id] = s;
                 if (s.appwrite_user_id) {
                     localStudentMap[s.appwrite_user_id] = s;
                 }
             });
-
-            // Handle Appwrite user ID references
-            const stillMissingIds = uniqueStudentIds.filter(id => !localStudentMap[id]);
-            if (stillMissingIds.length > 0) {
-                for (let i = 0; i < stillMissingIds.length; i += chunkSize) {
-                    const chunk = stillMissingIds.slice(i, i + chunkSize);
-                    const studentsChunk = await getStudentsByAppwriteUserIds(chunk, 100);
-                    studentsChunk.forEach(s => {
-                        localStudentMap[s.$id] = s;
-                        if (s.appwrite_user_id) {
-                            localStudentMap[s.appwrite_user_id] = s;
-                        }
-                    });
-                }
-            }
-
-            // Group by department and section
+ 
+            // Group by department and section for chart
             const deptSectionCounts = {};
             DEPARTMENTS_LIST.forEach(dept => {
                 deptSectionCounts[dept] = { A: 0, B: 0, C: 0, D: 0, Other: 0 };
             });
-
+ 
             const studentCounts = {};
-
+            const studentPrizes = {};
+ 
             allDocs.forEach(part => {
                 const student = localStudentMap[part.student_id];
                 if (student) {
@@ -124,30 +126,47 @@ export default function ParticipationsPageContent({ role }) {
                             deptSectionCounts[dept]["Other"]++;
                         }
                     }
-
+ 
                     const studentId = student.$id;
                     studentCounts[studentId] = (studentCounts[studentId] || 0) + 1;
+                    if (part.has_prize) {
+                        studentPrizes[studentId] = (studentPrizes[studentId] || 0) + 1;
+                    }
                 }
             });
+ 
+            const transformStudentData = (student, count) => ({
+                id: student.$id,
+                count,
+                name: student.name || "Unknown Student",
+                rollNo: student.roll_no || "N/A",
+                regNo: student.student_register_no || "N/A",
+                department: student.department || "N/A",
+                year: student.year || "N/A",
+                section: student.section || "",
+                email: student.email || "",
+            });
 
-            const rankings = Object.entries(studentCounts).map(([id, count]) => {
-                const student = localStudentMap[id];
-                return {
-                    id,
-                    count,
-                    name: student?.name || "Unknown Student",
-                    rollNo: student?.roll_no || "N/A",
-                    regNo: student?.student_register_no || "N/A",
-                    department: student?.department || "N/A",
-                    year: student?.year || "N/A",
-                    section: student?.section || "",
-                    email: student?.email || "",
-                };
-            }).sort((a, b) => b.count - a.count);
-
+            // 1. Top 10 Active Performers (participation count)
+            const activeRankings = allStudents
+                .map(s => transformStudentData(s, studentCounts[s.$id] || 0))
+                .sort((a, b) => b.count - a.count);
+ 
+            // 2. Top 10 Achievers (prizes won)
+            const achieverRankings = allStudents
+                .map(s => transformStudentData(s, studentPrizes[s.$id] || 0))
+                .sort((a, b) => b.count - a.count);
+ 
+            // 3. Nil Participations (students with 0 participation count)
+            const nilParticipations = allStudents
+                .map(s => transformStudentData(s, studentCounts[s.$id] || 0))
+                .filter(r => r.count === 0);
+ 
             setLeaderboardData({
                 deptSectionCounts,
-                rankings
+                activeRankings,
+                achieverRankings,
+                nilParticipations
             });
         } catch (error) {
             console.error("Failed to load leaderboard data:", error);
@@ -155,7 +174,7 @@ export default function ParticipationsPageContent({ role }) {
             setLoadingLeaderboard(false);
         }
     };
-
+ 
     useEffect(() => {
         if (activeTab === "leaderboard" && !leaderboardData) {
             fetchLeaderboardData();
@@ -199,11 +218,24 @@ export default function ParticipationsPageContent({ role }) {
         return { labels, datasets };
     };
 
-    const getFilteredRankings = () => {
+    const getFilteredLeaderboardData = () => {
         if (!leaderboardData) return [];
-        return leaderboardDeptFilter === "All"
-            ? leaderboardData.rankings.slice(0, 10)
-            : leaderboardData.rankings.filter(r => r.department === leaderboardDeptFilter).slice(0, 10);
+        let list = [];
+        if (leaderboardSubTab === "performers") {
+            list = leaderboardData.activeRankings;
+        } else if (leaderboardSubTab === "achievers") {
+            list = leaderboardData.achieverRankings.filter(r => r.count > 0);
+        } else if (leaderboardSubTab === "nil") {
+            list = leaderboardData.nilParticipations;
+        }
+
+        if (leaderboardDeptFilter !== "All") {
+            list = list.filter(r => r.department === leaderboardDeptFilter);
+        }
+        if (leaderboardSubTab === "nil") {
+            return list;
+        }
+        return list.slice(0, 10);
     };
 
     const chartOptions = {
@@ -551,6 +583,12 @@ export default function ParticipationsPageContent({ role }) {
                                                 Status
                                             </th>
                                             <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
+                                                Certificate / Geo-Tag
+                                            </th>
+                                            <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
+                                                Prize
+                                            </th>
+                                            <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
                                                 Date
                                             </th>
                                         </tr>
@@ -558,6 +596,11 @@ export default function ParticipationsPageContent({ role }) {
                                     <tbody className="divide-y divide-gray-50">
                                         {participations.map((part) => {
                                             const student = getStudentInfo(part.student_id);
+                                            const viewFile = (fileId) => {
+                                                if (!fileId) return;
+                                                const url = storage.getFileView(BUCKET_ID, fileId);
+                                                window.open(url, "_blank");
+                                            };
                                             return (
                                                 <tr key={part.$id} className="transition-colors hover:bg-gray-50">
                                                     <td className="px-6 py-4 text-sm font-medium text-gray-600">
@@ -587,6 +630,38 @@ export default function ParticipationsPageContent({ role }) {
                                                         }`}>
                                                             {part.status}
                                                         </span>
+                                                    </td>
+                                                    <td className="px-6 py-4 text-xs font-semibold">
+                                                        <div className="flex flex-col gap-1 text-[11px]">
+                                                            {part.certificate_id ? (
+                                                                <button
+                                                                    onClick={() => viewFile(part.certificate_id)}
+                                                                    className="text-indigo-600 hover:underline text-left font-bold"
+                                                                >
+                                                                    📜 Certificate
+                                                                </button>
+                                                            ) : null}
+                                                            {part.geo_tag_image_id ? (
+                                                                <button
+                                                                    onClick={() => viewFile(part.geo_tag_image_id)}
+                                                                    className="text-indigo-600 hover:underline text-left font-bold"
+                                                                >
+                                                                    📍 Geo-Tag Image
+                                                                </button>
+                                                            ) : null}
+                                                            {!part.certificate_id && !part.geo_tag_image_id ? (
+                                                                <span className="text-gray-400 font-normal">None</span>
+                                                            ) : null}
+                                                        </div>
+                                                    </td>
+                                                    <td className="px-6 py-4 text-xs font-black uppercase tracking-wider">
+                                                        {part.has_prize ? (
+                                                            <span className="inline-flex rounded-full bg-amber-100 text-amber-800 px-2.5 py-1 text-[10px] font-bold">
+                                                                {part.prize_details}
+                                                            </span>
+                                                        ) : (
+                                                            <span className="text-gray-400 font-normal">No Prize</span>
+                                                        )}
                                                     </td>
                                                     <td className="px-6 py-4 text-xs text-gray-400">
                                                         {part.$createdAt ? new Date(part.$createdAt).toLocaleDateString() : "N/A"}
@@ -651,8 +726,8 @@ export default function ParticipationsPageContent({ role }) {
                             <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
                                 <div className="p-6 border-b border-gray-100 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                                     <div>
-                                        <h2 className="text-lg font-bold text-gray-800">Student Leaderboard</h2>
-                                        <p className="text-sm text-gray-500 mt-1">Top performing students based on participation count</p>
+                                        <h2 className="text-lg font-bold text-gray-800">Student Leaderboards</h2>
+                                        <p className="text-sm text-gray-500 mt-1">Aggregated statistics based on active participation, achievements, and nil participation.</p>
                                     </div>
                                     <div className="flex items-center gap-3">
                                         <span className="text-xs font-semibold text-gray-500">Filter Department:</span>
@@ -669,56 +744,109 @@ export default function ParticipationsPageContent({ role }) {
                                     </div>
                                 </div>
 
-                                {getFilteredRankings().length === 0 ? (
+                                {/* Sub Tabs */}
+                                <div className="px-6 py-3 border-b border-gray-100 bg-gray-50 flex gap-4 flex-wrap">
+                                    <button
+                                        onClick={() => setLeaderboardSubTab("performers")}
+                                        className={`px-4 py-2 rounded-lg text-xs font-bold transition-all ${
+                                            leaderboardSubTab === "performers"
+                                                ? "bg-[#1E2761] text-white"
+                                                : "bg-white border border-gray-200 text-gray-600 hover:bg-gray-100"
+                                        }`}
+                                    >
+                                        Top 10 Performers
+                                    </button>
+                                    <button
+                                        onClick={() => setLeaderboardSubTab("achievers")}
+                                        className={`px-4 py-2 rounded-lg text-xs font-bold transition-all ${
+                                            leaderboardSubTab === "achievers"
+                                                ? "bg-[#1E2761] text-white"
+                                                : "bg-white border border-gray-200 text-gray-600 hover:bg-gray-100"
+                                        }`}
+                                    >
+                                        Top 10 Achievers (Prizes)
+                                    </button>
+                                    <button
+                                        onClick={() => setLeaderboardSubTab("nil")}
+                                        className={`px-4 py-2 rounded-lg text-xs font-bold transition-all ${
+                                            leaderboardSubTab === "nil"
+                                                ? "bg-[#1E2761] text-white"
+                                                : "bg-white border border-gray-200 text-gray-600 hover:bg-gray-100"
+                                        }`}
+                                    >
+                                        Nil Participation
+                                    </button>
+                                </div>
+
+                                {getFilteredLeaderboardData().length === 0 ? (
                                     <div className="p-12 text-center">
                                         <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-gray-100 text-gray-400">
                                             <Icons.Clipboard />
                                         </div>
-                                        <h3 className="mb-2 text-md font-bold text-gray-700">No Rankings Available</h3>
+                                        <h3 className="mb-2 text-md font-bold text-gray-700">No Data Available</h3>
                                         <p className="text-xs text-gray-500">
-                                            {leaderboardDeptFilter === "All" ? "No student participation data found." : `No participations in department ${leaderboardDeptFilter}.`}
+                                            No student records matched this filter.
                                         </p>
                                     </div>
                                 ) : (
                                     <div className="overflow-x-auto">
                                         <table className="w-full min-w-[700px]">
                                             <thead className="border-b border-gray-100 bg-[#F8F9FA]">
-                                                <tr>
-                                                    <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase w-20">
-                                                        Rank
-                                                    </th>
-                                                    <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
-                                                        Student Name
-                                                    </th>
-                                                    <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
-                                                        Reg No / Roll No
-                                                    </th>
-                                                    <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
-                                                        Department / Year
-                                                    </th>
-                                                    <th className="px-6 py-4 text-center text-xs font-bold tracking-wider text-gray-500 uppercase w-32">
-                                                        Participations
-                                                    </th>
-                                                </tr>
+                                                {leaderboardSubTab !== "nil" ? (
+                                                    <tr>
+                                                        <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase w-20">
+                                                            Rank
+                                                        </th>
+                                                        <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
+                                                            Student Name
+                                                        </th>
+                                                        <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
+                                                            Reg No / Roll No
+                                                        </th>
+                                                        <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
+                                                            Department / Year
+                                                        </th>
+                                                        <th className="px-6 py-4 text-center text-xs font-bold tracking-wider text-gray-500 uppercase w-32">
+                                                            {leaderboardSubTab === "performers" ? "Participations" : "Prizes Won"}
+                                                        </th>
+                                                    </tr>
+                                                ) : (
+                                                    <tr>
+                                                        <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
+                                                            Student Name
+                                                        </th>
+                                                        <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
+                                                            Reg No / Roll No
+                                                        </th>
+                                                        <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
+                                                            Department / Year
+                                                        </th>
+                                                        <th className="px-6 py-4 text-center text-xs font-bold tracking-wider text-gray-500 uppercase w-32">
+                                                            Status
+                                                        </th>
+                                                    </tr>
+                                                )}
                                             </thead>
                                             <tbody className="divide-y divide-gray-50">
-                                                {getFilteredRankings().map((rank, index) => {
+                                                {getFilteredLeaderboardData().map((rank, index) => {
                                                     const rankNum = index + 1;
                                                     let rankBadge = null;
                                                     if (rankNum === 1) {
-                                                        rankBadge = <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-amber-100 text-amber-700 font-extrabold text-xs">🥇</span>;
+                                                        rankBadge = <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-amber-100 text-amber-700 font-extrabold text-xs">1</span>;
                                                     } else if (rankNum === 2) {
-                                                        rankBadge = <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-slate-200 text-slate-700 font-extrabold text-xs">🥈</span>;
+                                                        rankBadge = <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-slate-200 text-slate-700 font-extrabold text-xs">2</span>;
                                                     } else if (rankNum === 3) {
-                                                        rankBadge = <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-orange-100 text-orange-700 font-extrabold text-xs">🥉</span>;
+                                                        rankBadge = <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-orange-100 text-orange-700 font-extrabold text-xs">3</span>;
                                                     } else {
                                                         rankBadge = <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-gray-100 text-gray-600 font-bold text-xs">{rankNum}</span>;
                                                     }
                                                     return (
                                                         <tr key={rank.id} className="transition-colors hover:bg-gray-50">
-                                                            <td className="px-6 py-4 text-center">
-                                                                {rankBadge}
-                                                            </td>
+                                                            {leaderboardSubTab !== "nil" && (
+                                                                <td className="px-6 py-4 text-center">
+                                                                    {rankBadge}
+                                                                </td>
+                                                            )}
                                                             <td className="px-6 py-4">
                                                                 <div className="text-sm font-bold text-gray-800">{rank.name}</div>
                                                                 <div className="text-xs text-gray-400">{rank.email}</div>
@@ -732,9 +860,19 @@ export default function ParticipationsPageContent({ role }) {
                                                                 {rank.section ? ` - ${rank.section}` : ""}
                                                             </td>
                                                             <td className="px-6 py-4 text-center">
-                                                                <span className="inline-flex items-center justify-center px-3 py-1 rounded-full bg-[#1E2761]/10 text-[#1E2761] font-bold text-sm">
-                                                                    {rank.count}
-                                                                </span>
+                                                                {leaderboardSubTab !== "nil" ? (
+                                                                    <span className={`inline-flex items-center justify-center px-3 py-1 rounded-full font-bold text-sm ${
+                                                                        leaderboardSubTab === "performers"
+                                                                            ? "bg-[#1E2761]/10 text-[#1E2761]"
+                                                                            : "bg-amber-100 text-amber-800"
+                                                                    }`}>
+                                                                        {rank.count}
+                                                                    </span>
+                                                                ) : (
+                                                                    <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-100 text-xs font-semibold">
+                                                                        No Participations
+                                                                    </span>
+                                                                )}
                                                             </td>
                                                         </tr>
                                                     );

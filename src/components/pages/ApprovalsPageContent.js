@@ -364,13 +364,13 @@ export default function ApprovalsPageContent({ role }) {
                 </div>
                 <h2 className="text-2xl font-bold text-[#1E2761] mb-2">Track Your Approvals</h2>
                 <p className="text-gray-500 max-w-md mx-auto mb-8">
-                    You can track the status of your OD requests in the Submissions section.
+                    You can track the status of your OD requests in the Requests section.
                 </p>
                 <a
-                    href="/dashboard/student/submissions"
+                    href="/dashboard/student/requests"
                     className="inline-flex items-center gap-2 px-6 py-3 bg-[#1E2761] text-white font-bold rounded-xl hover:bg-[#2d3a7d] transition-colors"
                 >
-                    View My Submissions
+                    View My Requests
                     <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 8l4 4m0 0l-4 4m4-4H3" />
                     </svg>

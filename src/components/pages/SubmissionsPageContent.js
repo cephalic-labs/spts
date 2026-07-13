@@ -2,623 +2,599 @@
 
 import { useState, useEffect } from "react";
 import { useAuth } from "@/lib/AuthContext";
-import { getStudentODRequests, getAllODRequests, cancelODRequest } from "@/lib/services/odRequestService";
-import { getEventsByIds } from "@/lib/services/eventService";
+import { databases, client, ID } from "@/lib/appwrite";
+import { Storage } from "appwrite";
+import { DB_CONFIG, DEPARTMENTS_LIST } from "@/lib/dbConfig";
+import { getStudentByAppwriteUserId, getStudentByEmail, getStudentsByIds } from "@/lib/services/studentService";
+import { getStudentEventParticipations, getEventParticipations } from "@/lib/services/eventParticipationService";
+import { getEventsByIds, getEvents } from "@/lib/services/eventService";
 import { Icons } from "@/components/layout";
-import { OD_STATUS, DEPARTMENTS_LIST, ADMIN_ROLES } from "@/lib/dbConfig";
-import CreateODModal from "./CreateODModal";
-import ODDetailsModal from "./ODDetailsModal";
-import { getStudents, getStudentsByAppwriteUserIds, getStudentsByIds, getStudentByEmail, getStudentByAppwriteUserId } from "@/lib/services/studentService";
-import { getUserByAppwriteId } from "@/lib/services/userService";
-import { useDepartmentResolver } from "@/lib/hooks/useDepartmentResolver";
 
-const statusColors = {
-    [OD_STATUS.PENDING_MENTOR]: "bg-yellow-100 text-yellow-700",
-    [OD_STATUS.PENDING_ADVISOR]: "bg-yellow-100 text-yellow-700",
-    [OD_STATUS.PENDING_COORDINATOR]: "bg-orange-100 text-orange-700",
-    [OD_STATUS.PENDING_HOD]: "bg-blue-100 text-blue-700",
-    [OD_STATUS.GRANTED]: "bg-green-100 text-green-700",
-    [OD_STATUS.APPROVED]: "bg-green-100 text-green-700",
-    [OD_STATUS.REJECTED]: "bg-red-100 text-red-700",
-    [OD_STATUS.CANCELLED]: "bg-gray-100 text-gray-700",
-};
-
-const statusLabels = {
-    [OD_STATUS.PENDING_MENTOR]: "Pending Mentor",
-    [OD_STATUS.PENDING_ADVISOR]: "Pending Advisor",
-    [OD_STATUS.PENDING_COORDINATOR]: "Pending Coordinator",
-    [OD_STATUS.PENDING_HOD]: "Pending HOD",
-    [OD_STATUS.GRANTED]: "Granted",
-    [OD_STATUS.APPROVED]: "Approved",
-    [OD_STATUS.REJECTED]: "Rejected",
-    [OD_STATUS.CANCELLED]: "Cancelled",
-};
+const storage = new Storage(client);
+const BUCKET_ID = "sece-spts";
 
 export default function SubmissionsPageContent({ role }) {
     const { user } = useAuth();
-    const [submissions, setSubmissions] = useState([]);
-    const [eventsMap, setEventsMap] = useState({});
+    const [activeTab, setActiveTab] = useState("submit");
+    const [studentProfile, setStudentProfile] = useState(null);
     const [loading, setLoading] = useState(true);
-    const [error, setError] = useState(null);
-    const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
-    const [selectedODId, setSelectedODId] = useState(null);
-    const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false);
-    const [cancelLoadingId, setCancelLoadingId] = useState(null);
-    const [cancelDialogSubmission, setCancelDialogSubmission] = useState(null);
+    const [submitLoading, setSubmitLoading] = useState(false);
+    const [message, setMessage] = useState(null);
+    
+    // Student specific states
+    const [participatedEvents, setParticipatedEvents] = useState([]);
+    const [myParticipations, setMyParticipations] = useState([]);
+    const [selectedEventId, setSelectedEventId] = useState("");
+    const [certificateFile, setCertificateFile] = useState(null);
+    const [geoTagImageFile, setGeoTagImageFile] = useState(null);
+    const [hasPrize, setHasPrize] = useState(false);
+    const [prizePosition, setPrizePosition] = useState("");
+    const [prizeDescription, setPrizeDescription] = useState("");
+
+    // Faculty/Admin specific states
+    const [allSubmissions, setAllSubmissions] = useState([]);
+    const [eventsMap, setEventsMap] = useState({});
+    const [studentsMap, setStudentsMap] = useState({});
     const [filterDept, setFilterDept] = useState("");
-    const [filterSection, setFilterSection] = useState("");
-    const [studentMap, setStudentMap] = useState({});
-    const [currentStudentProfile, setCurrentStudentProfile] = useState(null);
-    const [searchQuery, setSearchQuery] = useState("");
-
-    const { userDepartment, deptResolved, needsDeptLock } = useDepartmentResolver(role, user);
+    const [filterEvent, setFilterEvent] = useState("");
+    const [eventsList, setEventsList] = useState([]);
 
     useEffect(() => {
-        if (userDepartment) {
-            setFilterDept(userDepartment);
-        }
-    }, [userDepartment]);
+        initPage();
+    }, [user, role]);
 
-    // For student role: fetch their own student profile to resolve roll number for team requests
-    useEffect(() => {
-        if (role !== "student" || !user?.$id) return;
-
-        async function resolveStudentProfile() {
-            try {
-                let profile = null;
-                if (user.$id) {
-                    profile = await getStudentByAppwriteUserId(user.$id);
-                }
-                if (!profile && user.email) {
-                    profile = await getStudentByEmail(user.email);
-                }
-                if (profile) {
-                    setCurrentStudentProfile(profile);
-                }
-            } catch (err) {
-                console.error("[Student Profile Resolution] Error:", err);
-            }
-        }
-
-        resolveStudentProfile();
-    }, [role, user?.$id]);
-
-    useEffect(() => {
-        if (!deptResolved) return; // wait for dept to be resolved before loading
-        if (user || role !== 'student') {
-            loadSubmissions();
-        }
-    }, [role, user?.$id, filterDept, deptResolved, currentStudentProfile]);
-
-    async function loadSubmissions() {
+    async function initPage() {
         try {
             setLoading(true);
-            setError(null);
-            let response;
-            let currentStudentMap = { ...studentMap };
-
+            setMessage(null);
+            
             if (role === "student") {
-                const studentId = currentStudentProfile?.$id || user?.$id;
-                if (!studentId) {
-                    setSubmissions([]);
-                    return;
+                // Get student profile
+                let profile = null;
+                if (user?.$id) {
+                    profile = await getStudentByAppwriteUserId(user.$id).catch(() => null);
                 }
-                const rollNo = currentStudentProfile?.roll_no || null;
-                response = await getStudentODRequests(studentId, 200, rollNo);
+                if (!profile && user?.email) {
+                    profile = await getStudentByEmail(user.email).catch(() => null);
+                }
+                
+                if (profile) {
+                    setStudentProfile(profile);
+                    // Load student's participations where status is "participated"
+                    await loadStudentSubmissions(profile.$id);
+                } else {
+                    setMessage({ type: "error", text: "Student profile not found. Contact administrator." });
+                }
             } else {
-                // For admins/sudo/faculty, fetch recent requests
-                // We fetch a larger batch to allow effective client-side filtering
-                response = await getAllODRequests(200);
+                // Admin/Faculty overview
+                setActiveTab("overview");
+                await loadAllSubmissions();
             }
-
-            const docs = response?.documents || [];
-            setSubmissions(docs);
-
-            // Fetch missing student details if others
-            if (role !== "student") {
-                const missingIds = [...new Set(docs.map(s => s.student_id).filter(id => id && !currentStudentMap[id]))];
-
-                if (missingIds.length > 0) {
-                    try {
-                        // 1. Try fetching by Appwrite User IDs (most common for student_id)
-                        const studentsByAppwriteRes = await getStudentsByAppwriteUserIds(missingIds, 100);
-                        studentsByAppwriteRes.forEach(s => {
-                            if (s.appwrite_user_id) currentStudentMap[s.appwrite_user_id] = s;
-                            currentStudentMap[s.$id] = s;
-                        });
-
-                        // 2. Try fetching by Student Document IDs for those still missing
-                        const stillMissingById = missingIds.filter(id => !currentStudentMap[id]);
-                        if (stillMissingById.length > 0) {
-                            const studentsByIdRes = await getStudentsByIds(stillMissingById);
-                            studentsByIdRes.forEach(s => {
-                                if (s.appwrite_user_id) currentStudentMap[s.appwrite_user_id] = s;
-                                currentStudentMap[s.$id] = s;
-                            });
-                        }
-
-                        // 3. Try to get email from User record and search by email
-                        const finalStillMissing = missingIds.filter(id => !currentStudentMap[id]);
-                        if (finalStillMissing.length > 0) {
-                            await Promise.all(finalStillMissing.map(async (missingId) => {
-                                try {
-                                    const userRecord = await getUserByAppwriteId(missingId);
-                                    if (userRecord && userRecord.user_email) {
-                                        const email = userRecord.user_email;
-                                        // Try to find student by email
-                                        const studentByEmail = await getStudentByEmail(email);
-                                        if (studentByEmail) {
-                                            // Link the Appwrite User ID to this student profile in our map
-                                            currentStudentMap[missingId] = studentByEmail;
-                                            if (studentByEmail.appwrite_user_id) {
-                                                currentStudentMap[studentByEmail.appwrite_user_id] = studentByEmail;
-                                            }
-                                            currentStudentMap[studentByEmail.$id] = studentByEmail;
-                                        } else {
-                                            // Fallback if no student profile found at all
-                                            currentStudentMap[missingId] = {
-                                                name: userRecord.user_name || "Unknown User",
-                                                department: "Profile Missing",
-                                                email: userRecord.user_email
-                                            };
-                                        }
-                                    }
-                                } catch (e) {
-                                    // Ignore
-                                }
-                            }));
-                        }
-                    } catch (err) {
-                        console.error("Error fetching students for mapping:", err);
-                    }
-                }
-                setStudentMap(currentStudentMap);
-            }
-
-            // Fetch event details
-            const eventIds = [...new Set(docs.map(s => s.event_id).filter(Boolean))];
-            if (eventIds.length > 0) {
-                const events = await getEventsByIds(eventIds);
-                const map = {};
-                events.forEach(e => {
-                    map[e.$id] = e;
-                });
-                setEventsMap(map);
-            }
-        } catch (err) {
-            setError("Failed to load submissions. Please try again.");
-            console.error(err);
+        } catch (error) {
+            console.error("Error initializing page:", error);
+            setMessage({ type: "error", text: "Failed to initialize page." });
         } finally {
             setLoading(false);
         }
     }
 
-    const openDetails = (id) => {
-        setSelectedODId(id);
-        setIsDetailsModalOpen(true);
-    };
+    async function loadStudentSubmissions(studentId) {
+        try {
+            const res = await getStudentEventParticipations(studentId);
+            const participations = res.documents || [];
+            
+            // Filter only completed participations (status = 'participated')
+            const completed = participations.filter(p => p.status === "participated");
+            setMyParticipations(completed);
 
-    function openCancelDialog(submission) {
-        setCancelDialogSubmission(submission);
+            if (completed.length > 0) {
+                const eventIds = completed.map(p => p.event_id);
+                const events = await getEventsByIds(eventIds);
+                setParticipatedEvents(events);
+            } else {
+                setParticipatedEvents([]);
+            }
+        } catch (error) {
+            console.error("Error loading submissions:", error);
+        }
     }
 
-    function closeCancelDialog() {
-        if (cancelLoadingId) return;
-        setCancelDialogSubmission(null);
+    async function loadAllSubmissions() {
+        try {
+            // Load participations that have either a certificate or a geo-tag image
+            // We fetch up to 100 recent ones
+            const res = await getEventParticipations({ status: "participated" }, 100);
+            const docs = res.documents || [];
+            
+            // Filter only the ones that have files or prize info submitted
+            const submissionsWithData = docs.filter(p => p.certificate_id || p.geo_tag_image_id || p.has_prize);
+            setAllSubmissions(submissionsWithData);
+
+            // Fetch event names
+            const eventIds = [...new Set(submissionsWithData.map(s => s.event_id))];
+            if (eventIds.length > 0) {
+                const events = await getEventsByIds(eventIds);
+                const evMap = {};
+                events.forEach(e => {
+                    evMap[e.$id] = e;
+                });
+                setEventsMap(evMap);
+            }
+
+            // Fetch student names
+            const studentIds = [...new Set(submissionsWithData.map(s => s.student_id))];
+            if (studentIds.length > 0) {
+                const students = await getStudentsByIds(studentIds);
+                const studMap = {};
+                students.forEach(s => {
+                    studMap[s.$id] = s;
+                });
+                setStudentsMap(studMap);
+            }
+
+            // Fetch all events for the filters
+            const allEventsRes = await getEvents(100);
+            setEventsList(allEventsRes.documents || []);
+
+        } catch (error) {
+            console.error("Error loading all submissions:", error);
+        }
     }
 
-    async function confirmCancel() {
-        const submission = cancelDialogSubmission;
-        if (!submission) return;
-
-        const studentId = currentStudentProfile?.$id || user?.$id || user?.dbId;
-        if (!studentId) {
-            setError("Unable to identify your account. Please sign in again.");
+    async function handleSubmit(e) {
+        e.preventDefault();
+        if (!selectedEventId) {
+            setMessage({ type: "error", text: "Please select an event." });
+            return;
+        }
+        if (!certificateFile && !geoTagImageFile) {
+            setMessage({ type: "error", text: "Please upload at least a certificate or a geo-tagged image." });
             return;
         }
 
-        const canCancel = submission.current_status?.startsWith("pending_");
-        if (!canCancel) return;
-
         try {
-            setCancelLoadingId(submission.$id);
-            setError(null);
-            await cancelODRequest(submission.$id, studentId, "Cancelled by student");
-            await loadSubmissions();
-            setCancelDialogSubmission(null);
-        } catch (err) {
-            console.error("Error cancelling OD request:", err);
-            setError(err?.message || "Failed to cancel request. Please try again.");
+            setSubmitLoading(true);
+            setMessage(null);
+
+            // Find existing participation record
+            const partRecord = myParticipations.find(p => p.event_id === selectedEventId);
+            if (!partRecord) {
+                setMessage({ type: "error", text: "Invalid event selected." });
+                return;
+            }
+
+            let certId = partRecord.certificate_id || null;
+            let geoId = partRecord.geo_tag_image_id || null;
+
+            // Upload Certificate
+            if (certificateFile) {
+                // If there's an existing certificate file, delete it first (optional, clean up)
+                if (certId) {
+                    await storage.deleteFile(BUCKET_ID, certId).catch(() => null);
+                }
+                const res = await storage.createFile(BUCKET_ID, ID.unique(), certificateFile);
+                certId = res.$id;
+            }
+
+            // Upload Geo-Tagged Image
+            if (geoTagImageFile) {
+                if (geoId) {
+                    await storage.deleteFile(BUCKET_ID, geoId).catch(() => null);
+                }
+                const res = await storage.createFile(BUCKET_ID, ID.unique(), geoTagImageFile);
+                geoId = res.$id;
+            }
+
+            // Update database document
+            await databases.updateDocument(
+                DB_CONFIG.DATABASE_ID,
+                DB_CONFIG.COLLECTIONS.EVENT_PARTICIPATIONS,
+                partRecord.$id,
+                {
+                    certificate_id: certId,
+                    geo_tag_image_id: geoId,
+                    has_prize: hasPrize,
+                    prize_details: hasPrize ? `${prizePosition}: ${prizeDescription}`.trim() : ""
+                }
+            );
+
+            setMessage({ type: "success", text: "Proof of participation submitted successfully!" });
+            
+            // Clear inputs
+            setSelectedEventId("");
+            setCertificateFile(null);
+            setGeoTagImageFile(null);
+            setHasPrize(false);
+            setPrizePosition("");
+            setPrizeDescription("");
+
+            // Reload submissions
+            if (studentProfile) {
+                await loadStudentSubmissions(studentProfile.$id);
+            }
+        } catch (error) {
+            console.error("Submit error:", error);
+            setMessage({ type: "error", text: "Failed to submit proof. Please try again." });
         } finally {
-            setCancelLoadingId(null);
+            setSubmitLoading(false);
         }
     }
 
-    const canCreateSubmission = role === "student";
-
-    function getEventName(submission) {
-        return eventsMap[submission.event_id]?.event_name || `${submission.event_id?.slice(0, 12)}...`;
+    function viewFile(fileId) {
+        if (!fileId) return;
+        const fileUrl = storage.getFileView(BUCKET_ID, fileId);
+        window.open(fileUrl, "_blank");
     }
 
-    function formatShortDate(value) {
-        if (!value) return "N/A";
-        return new Date(value).toLocaleDateString();
-    }
-
-    const filteredSubmissions = submissions.filter(sub => {
-        // Event Name Search
-        if (searchQuery) {
-            const eventName = getEventName(sub).toLowerCase();
-            if (!eventName.includes(searchQuery.toLowerCase())) return false;
-        }
-
-        if (role === 'student') return true;
-        const student = studentMap[sub.student_id];
-        
-        // Department Filter
-        if (filterDept) {
-            // If filtering by department, hide if student profile is missing or department doesn't match
-            if (!student || !student.department || student.department !== filterDept) return false;
-        }
-
-        // Section Filter
-        if (filterSection) {
-            // If filtering by section, hide if student profile is missing or section doesn't match
-            if (!student || !student.section || student.section !== filterSection) return false;
-        }
-
+    const filteredSubmissions = allSubmissions.filter(sub => {
+        const student = studentsMap[sub.student_id];
+        if (filterDept && student?.department !== filterDept) return false;
+        if (filterEvent && sub.event_id !== filterEvent) return false;
         return true;
     });
 
-    if (loading && submissions.length === 0) {
+    if (loading) {
         return (
             <div className="flex items-center justify-center py-20">
-                <div className="animate-spin w-8 h-8 border-4 border-[#1E2761] border-t-transparent rounded-full"></div>
+                <div className="h-8 w-8 animate-spin rounded-full border-4 border-[#1E2761] border-t-transparent"></div>
             </div>
         );
     }
 
     return (
-        <div>
+        <div className="p-1 sm:p-4 max-w-6xl mx-auto">
             {/* Header */}
-            <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4 mb-8">
+            <div className="mb-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
                 <div>
-                    <h1 className="text-2xl font-bold text-[#1E2761]">Submissions</h1>
-                    <p className="text-gray-500 text-sm mt-1">
-                        {role === "student" ? "Your OD requests" : "All student submissions"}
+                    <h1 className="text-2xl font-bold text-[#1E2761]">Proof Submissions</h1>
+                    <p className="text-sm text-gray-500 mt-1">
+                        {role === "student"
+                            ? "Submit your certificates, geo-tagged images and prize details for completed events."
+                            : "View and verify student proof of participations and prize details."}
                     </p>
                 </div>
-                {canCreateSubmission && (
-                    <button
-                        onClick={() => setIsCreateModalOpen(true)}
-                        className="w-full sm:w-auto flex items-center justify-center gap-2 px-4 py-2.5 bg-[#1E2761] text-white rounded-xl hover:bg-[#2d3a7d] transition-colors shadow-sm"
-                    >
-                        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-                        </svg>
-                        New Request
-                    </button>
-                )}
             </div>
 
-            {/* Filter & Search Section */}
-            <div className="mb-6 space-y-4">
-                <div className="flex flex-col sm:flex-row items-center gap-4">
-                    {/* Search Bar - Visible to everyone */}
-                    <div className="relative w-full sm:flex-1">
-                        <input
-                            type="text"
-                            placeholder="Search by event name..."
-                            className="w-full pl-10 pr-4 py-2 bg-white border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#1E2761]/20 transition-all shadow-sm"
-                            value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
-                        />
-                        <div className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none">
-                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-                            </svg>
-                        </div>
-                        {searchQuery && (
-                            <button
-                                onClick={() => setSearchQuery("")}
-                                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
-                            >
-                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                                </svg>
-                            </button>
-                        )}
-                    </div>
-
-                    {/* sudo/admin: full interactive department filter */}
-                    {ADMIN_ROLES.includes(role) && (
-                        <div className="flex flex-col sm:flex-row items-center gap-4 w-full sm:w-auto">
-                            <div className="relative w-full sm:w-64">
-                                <select
-                                    className="w-full pl-10 pr-10 py-2 bg-white border border-gray-200 rounded-xl text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#1E2761]/20 appearance-none shadow-sm"
-                                    value={filterDept}
-                                    onChange={(e) => setFilterDept(e.target.value)}
-                                >
-                                    <option value="">All Departments</option>
-                                    {DEPARTMENTS_LIST.map(dept => (
-                                        <option key={dept} value={dept}>{dept}</option>
-                                    ))}
-                                </select>
-                                <div className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none">
-                                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" />
-                                    </svg>
-                                </div>
-                                <div className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none">
-                                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                                    </svg>
-                                </div>
-                            </div>
-
-                            <div className="relative w-full sm:w-48">
-                                <select
-                                    className="w-full pl-10 pr-10 py-2 bg-white border border-gray-200 rounded-xl text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#1E2761]/20 appearance-none shadow-sm"
-                                    value={filterSection}
-                                    onChange={(e) => setFilterSection(e.target.value)}
-                                >
-                                    <option value="">All Sections</option>
-                                    <option value="A">Section A</option>
-                                    <option value="B">Section B</option>
-                                    <option value="C">Section C</option>
-                                    <option value="D">Section D</option>
-                                </select>
-                                <div className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none">
-                                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
-                                    </svg>
-                                </div>
-                                <div className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none">
-                                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                                    </svg>
-                                </div>
-                            </div>
-                        </div>
-                    )}
-
-                    {/* Non-sudo/admin faculty roles: show a read-only department badge + section filter */}
-                    {needsDeptLock && (
-                        <div className="flex flex-wrap items-center gap-4 w-full sm:w-auto">
-                            {userDepartment && (
-                                <span className="inline-flex items-center gap-2 px-4 py-2 bg-[#1E2761]/10 text-[#1E2761] rounded-xl text-sm font-bold">
-                                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" />
-                                    </svg>
-                                    {userDepartment}
-                                </span>
-                            )}
-
-                            <div className="relative w-full sm:w-48">
-                                <select
-                                    className="w-full pl-10 pr-10 py-2 bg-white border border-gray-200 rounded-xl text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#1E2761]/20 appearance-none shadow-sm"
-                                    value={filterSection}
-                                    onChange={(e) => setFilterSection(e.target.value)}
-                                >
-                                    <option value="">All Sections</option>
-                                    <option value="A">Section A</option>
-                                    <option value="B">Section B</option>
-                                    <option value="C">Section C</option>
-                                    <option value="D">Section D</option>
-                                </select>
-                                <div className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none">
-                                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
-                                    </svg>
-                                </div>
-                                <div className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none">
-                                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                                    </svg>
-                                </div>
-                            </div>
-                        </div>
-                    )}
-
-                    {(searchQuery || filterDept || filterSection) && (
-                        <button
-                            onClick={() => {
-                                setSearchQuery("");
-                                if (ADMIN_ROLES.includes(role)) setFilterDept("");
-                                setFilterSection("");
-                            }}
-                            className="text-xs font-bold text-[#1E2761] hover:underline whitespace-nowrap"
-                        >
-                            Clear All
-                        </button>
-                    )}
-                </div>
-            </div>
-
-            <CreateODModal
-                isOpen={isCreateModalOpen}
-                onClose={() => setIsCreateModalOpen(false)}
-                onSuccess={loadSubmissions}
-            />
-
-            <ODDetailsModal
-                isOpen={isDetailsModalOpen}
-                onClose={() => setIsDetailsModalOpen(false)}
-                odId={selectedODId}
-            />
-
-            {/* Error Banner */}
-            {error && (
-                <div className="mb-6 bg-red-50 border border-red-200 rounded-xl px-4 py-3 flex items-center justify-between">
-                    <p className="text-sm font-medium text-red-700">{error}</p>
-                    <button
-                        onClick={loadSubmissions}
-                        className="text-xs font-bold text-red-600 hover:text-red-800 underline"
-                    >
-                        Retry
-                    </button>
+            {/* Notification messages */}
+            {message && (
+                <div className={`mb-6 p-4 rounded-xl text-sm font-semibold flex items-center gap-3 ${
+                    message.type === "success" ? "bg-emerald-50 text-emerald-800 border border-emerald-200" : "bg-red-50 text-red-800 border border-red-200"
+                }`}>
+                    {message.type === "success" ? <Icons.CheckCircle className="w-5 h-5" /> : <Icons.Warning className="w-5 h-5" />}
+                    <span>{message.text}</span>
                 </div>
             )}
 
-            {/* Submissions Table */}
-            <div className="bg-white rounded-2xl border border-gray-100 overflow-hidden">
-                {filteredSubmissions.length === 0 && !error ? (
-                    <div className="p-12 text-center">
-                        <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-4">
-                            <Icons.Submissions />
+            {role === "student" ? (
+                <>
+                    {/* Tabs */}
+                    <div className="mb-6 border-b border-gray-200">
+                        <div className="flex gap-6">
+                            <button
+                                onClick={() => setActiveTab("submit")}
+                                className={`pb-3 text-sm font-semibold transition-colors relative ${
+                                    activeTab === "submit"
+                                        ? "text-[#1E2761] border-b-2 border-[#1E2761]"
+                                        : "text-gray-500 hover:text-gray-700"
+                                }`}
+                            >
+                                Submit New Proof
+                            </button>
+                            <button
+                                onClick={() => setActiveTab("history")}
+                                className={`pb-3 text-sm font-semibold transition-colors relative ${
+                                    activeTab === "history"
+                                        ? "text-[#1E2761] border-b-2 border-[#1E2761]"
+                                        : "text-gray-500 hover:text-gray-700"
+                                }`}
+                            >
+                                My Submitted Proofs
+                            </button>
                         </div>
-                        <h3 className="text-lg font-bold text-gray-700 mb-2">No Submissions Found</h3>
-                        <p className="text-gray-500">
-                            {role === "student" ? "Submit your first OD request using the 'New Request' button above." : (filterDept ? `No submissions found for ${filterDept} department.` : "No submissions to display.")}
-                        </p>
                     </div>
-                ) : filteredSubmissions.length > 0 ? (
-                    <>
-                        <div className="md:hidden p-3 space-y-3">
-                            {filteredSubmissions.map((submission) => (
-                                <div key={submission.$id} className="border border-gray-100 rounded-xl p-4 bg-white">
-                                    <div className="flex items-start justify-between gap-2 mb-3">
-                                        <div>
-                                            <p className="text-xs font-mono text-gray-400">
-                                                #{submission.od_id?.slice(0, 8) || submission.$id.slice(0, 8)}
-                                            </p>
-                                            {role !== 'student' && studentMap[submission.student_id] && (
-                                                <p className="text-[10px] font-bold text-gray-500 uppercase mt-0.5">
-                                                    {studentMap[submission.student_id].name} ({studentMap[submission.student_id].department})
-                                                </p>
-                                            )}
-                                        </div>
-                                        <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${statusColors[submission.current_status] || "bg-gray-100 text-gray-600"}`}>
-                                            {statusLabels[submission.current_status] || submission.current_status}
-                                        </span>
+
+                    {activeTab === "submit" ? (
+                        <div className="bg-white rounded-2xl border border-gray-100 p-6 shadow-sm max-w-xl">
+                            <h2 className="text-lg font-bold text-[#1E2761] mb-6">Participation Submission Form</h2>
+                            <form onSubmit={handleSubmit} className="space-y-6">
+                                {/* Event selection */}
+                                <div>
+                                    <label className="block text-sm font-bold text-gray-700 mb-2">Select Completed Event</label>
+                                    <select
+                                        required
+                                        className="w-full rounded-lg border border-gray-200 bg-white px-4 py-2.5 text-sm focus:ring-2 focus:ring-[#1E2761]/20 focus:outline-none"
+                                        value={selectedEventId}
+                                        onChange={(e) => setSelectedEventId(e.target.value)}
+                                    >
+                                        <option value="">-- Choose Event --</option>
+                                        {participatedEvents.map(event => {
+                                            const record = myParticipations.find(p => p.event_id === event.$id);
+                                            const isSubmitted = record?.certificate_id || record?.geo_tag_image_id;
+                                            return (
+                                                <option key={event.$id} value={event.$id}>
+                                                    {event.event_name} {isSubmitted ? "(Resubmit)" : ""}
+                                                </option>
+                                            );
+                                        })}
+                                    </select>
+                                    <p className="text-xs text-gray-400 mt-1">
+                                        Only events you participated in and marked as completed are shown.
+                                    </p>
+                                </div>
+
+                                {/* Files upload */}
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                    <div>
+                                        <label className="block text-sm font-bold text-gray-700 mb-2">Certificate (PDF or Image)</label>
+                                        <input
+                                            type="file"
+                                            accept="image/*,application/pdf"
+                                            className="w-full text-xs text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-[#1E2761]/10 file:text-[#1E2761] hover:file:bg-[#1E2761]/20"
+                                            onChange={(e) => setCertificateFile(e.target.files[0])}
+                                        />
                                     </div>
-
-                                    <p className="text-sm font-bold text-[#1E2761] mb-2 line-clamp-2">{getEventName(submission)}</p>
-
-                                    <div className="space-y-1.5 text-xs text-gray-500">
-                                        <p>
-                                            <span className="font-semibold text-gray-600">Date:</span>{" "}
-                                            {formatShortDate(submission.od_start_date)} - {formatShortDate(submission.od_end_date)}
-                                        </p>
-                                        <p>
-                                            <span className="font-semibold text-gray-600">Created:</span>{" "}
-                                            {formatShortDate(submission.$createdAt)}
-                                        </p>
-                                    </div>
-
-                                    <div className="mt-4 flex items-center justify-end gap-3">
-                                        {role === "student" && submission.current_status?.startsWith("pending_") && (
-                                            <button
-                                                onClick={() => openCancelDialog(submission)}
-                                                disabled={cancelLoadingId === submission.$id}
-                                                className="text-red-600 hover:text-red-800 hover:underline text-xs font-black uppercase tracking-widest disabled:opacity-50"
-                                            >
-                                                {cancelLoadingId === submission.$id ? "Cancelling..." : "Cancel"}
-                                            </button>
-                                        )}
-                                        <button
-                                            onClick={() => openDetails(submission.$id)}
-                                            className="text-[#1E2761] hover:underline text-xs font-black uppercase tracking-widest"
-                                        >
-                                            Details
-                                        </button>
+                                    <div>
+                                        <label className="block text-sm font-bold text-gray-700 mb-2">Geo-Tagged Image (Image Only)</label>
+                                        <input
+                                            type="file"
+                                            accept="image/*"
+                                            className="w-full text-xs text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-[#1E2761]/10 file:text-[#1E2761] hover:file:bg-[#1E2761]/20"
+                                            onChange={(e) => setGeoTagImageFile(e.target.files[0])}
+                                        />
                                     </div>
                                 </div>
-                            ))}
+
+                                {/* Prize Winning details */}
+                                <div className="pt-2 border-t border-gray-100">
+                                    <label className="flex items-center gap-2 cursor-pointer mb-4">
+                                        <input
+                                            type="checkbox"
+                                            className="rounded border-gray-300 text-[#1E2761] focus:ring-[#1E2761]/20"
+                                            checked={hasPrize}
+                                            onChange={(e) => setHasPrize(e.target.checked)}
+                                        />
+                                        <span className="text-sm font-bold text-gray-700">Did you win a prize in this event?</span>
+                                    </label>
+
+                                    {hasPrize && (
+                                        <div className="space-y-4 bg-gray-50 p-4 rounded-xl border border-gray-100">
+                                            <div>
+                                                <label className="block text-xs font-bold text-gray-700 mb-1">Prize Position</label>
+                                                <input
+                                                    type="text"
+                                                    required={hasPrize}
+                                                    placeholder="e.g. 1st Place, 1st Runner-Up"
+                                                    className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:ring-2 focus:ring-[#1E2761]/20 focus:outline-none"
+                                                    value={prizePosition}
+                                                    onChange={(e) => setPrizePosition(e.target.value)}
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block text-xs font-bold text-gray-700 mb-1">Prize Description</label>
+                                                <textarea
+                                                    placeholder="Describe the prize (e.g. Cash prize of Rs 5000, Shield, etc.)"
+                                                    className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:ring-2 focus:ring-[#1E2761]/20 focus:outline-none"
+                                                    rows={2}
+                                                    value={prizeDescription}
+                                                    onChange={(e) => setPrizeDescription(e.target.value)}
+                                                ></textarea>
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+
+                                <button
+                                    type="submit"
+                                    disabled={submitLoading}
+                                    className="w-full py-2.5 rounded-xl bg-[#1E2761] hover:bg-[#2c377a] text-white font-bold transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+                                >
+                                    {submitLoading ? (
+                                        <>
+                                            <div className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"></div>
+                                            Submitting Proof...
+                                        </>
+                                    ) : "Submit Proof"}
+                                </button>
+                            </form>
+                        </div>
+                    ) : (
+                        <div className="bg-white rounded-2xl border border-gray-100 overflow-hidden shadow-sm">
+                            {myParticipations.filter(p => p.certificate_id || p.geo_tag_image_id).length === 0 ? (
+                                <div className="p-12 text-center">
+                                    <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-4 text-gray-400">
+                                        <Icons.Certificate />
+                                    </div>
+                                    <h3 className="text-lg font-bold text-gray-700 mb-2">No Submitted Proofs</h3>
+                                    <p className="text-gray-500">You haven't uploaded any certificate or geo-tagged image yet.</p>
+                                </div>
+                            ) : (
+                                <div className="overflow-x-auto">
+                                    <table className="w-full min-w-[700px]">
+                                        <thead className="bg-[#F8F9FA] border-b border-gray-100">
+                                            <tr>
+                                                <th className="px-6 py-4 text-left text-xs font-bold text-gray-500 uppercase">Event</th>
+                                                <th className="px-6 py-4 text-left text-xs font-bold text-gray-500 uppercase">Certificate</th>
+                                                <th className="px-6 py-4 text-left text-xs font-bold text-gray-500 uppercase">Geo-Tag Image</th>
+                                                <th className="px-6 py-4 text-left text-xs font-bold text-gray-500 uppercase">Prize Winning</th>
+                                                <th className="px-6 py-4 text-right text-xs font-bold text-gray-500 uppercase">Actions</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-gray-50">
+                                            {myParticipations.filter(p => p.certificate_id || p.geo_tag_image_id || p.has_prize).map(part => {
+                                                const event = participatedEvents.find(e => e.$id === part.event_id);
+                                                return (
+                                                    <tr key={part.$id} className="hover:bg-gray-50 transition-colors">
+                                                        <td className="px-6 py-4 text-sm font-bold text-gray-800">
+                                                            {event?.event_name || "Unknown Event"}
+                                                        </td>
+                                                        <td className="px-6 py-4 text-sm text-gray-600">
+                                                            {part.certificate_id ? (
+                                                                <button
+                                                                    onClick={() => viewFile(part.certificate_id)}
+                                                                    className="text-indigo-600 font-semibold hover:underline flex items-center gap-1.5"
+                                                                >
+                                                                    <Icons.Attachment />
+                                                                    View Certificate
+                                                                </button>
+                                                            ) : <span className="text-gray-400">None</span>}
+                                                        </td>
+                                                        <td className="px-6 py-4 text-sm text-gray-600">
+                                                            {part.geo_tag_image_id ? (
+                                                                <button
+                                                                    onClick={() => viewFile(part.geo_tag_image_id)}
+                                                                    className="text-indigo-600 font-semibold hover:underline flex items-center gap-1.5"
+                                                                >
+                                                                    <Icons.Attachment />
+                                                                    View Geo-Tag
+                                                                </button>
+                                                            ) : <span className="text-gray-400">None</span>}
+                                                        </td>
+                                                        <td className="px-6 py-4 text-sm">
+                                                            {part.has_prize ? (
+                                                                <span className="inline-flex rounded-full bg-amber-100 text-amber-800 px-2.5 py-1 text-xs font-bold uppercase tracking-wider">
+                                                                    {part.prize_details}
+                                                                </span>
+                                                            ) : <span className="text-gray-400">No Prize</span>}
+                                                        </td>
+                                                        <td className="px-6 py-4 text-right">
+                                                            <button
+                                                                onClick={() => {
+                                                                    setSelectedEventId(part.event_id);
+                                                                    setHasPrize(part.has_prize);
+                                                                    if (part.has_prize && part.prize_details) {
+                                                                        const parts = part.prize_details.split(":");
+                                                                        setPrizePosition(parts[0] || "");
+                                                                        setPrizeDescription(parts.slice(1).join(":").trim() || "");
+                                                                    }
+                                                                    setActiveTab("submit");
+                                                                }}
+                                                                className="text-sm font-bold text-[#1E2761] hover:underline"
+                                                            >
+                                                                Edit Submission
+                                                            </button>
+                                                        </td>
+                                                    </tr>
+                                                );
+                                            })}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            )}
+                        </div>
+                    )}
+                </>
+            ) : (
+                <>
+                    {/* Faculty Filters */}
+                    <div className="mb-6 flex flex-wrap items-center gap-4 bg-gray-50 p-4 rounded-xl border border-gray-100">
+                        {/* Department Filter */}
+                        <div className="flex-1 min-w-[200px]">
+                            <label className="block text-xs font-bold text-gray-500 uppercase mb-1">Department</label>
+                            <select
+                                className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:ring-2 focus:ring-[#1E2761]/20 focus:outline-none"
+                                value={filterDept}
+                                onChange={(e) => setFilterDept(e.target.value)}
+                            >
+                                <option value="">All Departments</option>
+                                {DEPARTMENTS_LIST.map((dept) => (
+                                    <option key={dept} value={dept}>{dept}</option>
+                                ))}
+                            </select>
                         </div>
 
-                        <div className="hidden md:block overflow-x-auto">
-                            <table className="w-full min-w-[860px]">
-                                <thead className="bg-[#F8F9FA] border-b border-gray-100">
-                                    <tr>
-                                        <th className="px-6 py-4 text-left text-xs font-bold text-gray-500 uppercase tracking-wider">ID</th>
-                                        {role !== "student" && <th className="px-6 py-4 text-left text-xs font-bold text-gray-500 uppercase tracking-wider">Student</th>}
-                                        <th className="px-6 py-4 text-left text-xs font-bold text-gray-500 uppercase tracking-wider">Event</th>
-                                        <th className="px-6 py-4 text-left text-xs font-bold text-gray-500 uppercase tracking-wider">Date Range</th>
-                                        <th className="px-6 py-4 text-left text-xs font-bold text-gray-500 uppercase tracking-wider">Status</th>
-                                        <th className="px-6 py-4 text-left text-xs font-bold text-gray-500 uppercase tracking-wider">Created</th>
-                                        <th className="px-6 py-4 text-right text-xs font-bold text-gray-500 uppercase tracking-wider">Action</th>
-                                    </tr>
-                                </thead>
-                                <tbody className="divide-y divide-gray-50">
-                                    {filteredSubmissions.map((submission) => (
-                                        <tr key={submission.$id} className="hover:bg-gray-50 transition-colors">
-                                            <td className="px-6 py-4 text-sm font-mono text-gray-400">
-                                                #{submission.od_id?.slice(0, 8) || submission.$id.slice(0, 8)}
-                                            </td>
-                                            {role !== "student" && (
-                                                <td className="px-6 py-4">
-                                                    <div className="text-sm font-bold text-gray-800">{studentMap[submission.student_id]?.name || "N/A"}</div>
-                                                    <div className="text-[10px] text-gray-400 uppercase font-black">{studentMap[submission.student_id]?.department || "N/A"}</div>
-                                                </td>
-                                            )}
-                                            <td className="px-6 py-4 text-sm text-gray-800 font-medium">
-                                                {getEventName(submission)}
-                                            </td>
-                                            <td className="px-6 py-4 text-sm text-gray-600">
-                                                {formatShortDate(submission.od_start_date)} - {formatShortDate(submission.od_end_date)}
-                                            </td>
-                                            <td className="px-6 py-4">
-                                                <span className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${statusColors[submission.current_status] || "bg-gray-100 text-gray-600"}`}>
-                                                    {statusLabels[submission.current_status] || submission.current_status}
-                                                </span>
-                                            </td>
-                                            <td className="px-6 py-4 text-sm text-gray-400">
-                                                {formatShortDate(submission.$createdAt)}
-                                            </td>
-                                            <td className="px-6 py-4 text-right">
-                                                <div className="flex items-center justify-end gap-3">
-                                                    {role === "student" && submission.current_status?.startsWith("pending_") && (
-                                                        <button
-                                                            onClick={() => openCancelDialog(submission)}
-                                                            disabled={cancelLoadingId === submission.$id}
-                                                            className="text-red-600 hover:text-red-800 hover:underline text-xs font-black uppercase tracking-widest disabled:opacity-50"
-                                                        >
-                                                            {cancelLoadingId === submission.$id ? "Cancelling..." : "Cancel"}
-                                                        </button>
-                                                    )}
-                                                    <button
-                                                        onClick={() => openDetails(submission.$id)}
-                                                        className="text-[#1E2761] hover:underline text-xs font-black uppercase tracking-widest"
-                                                    >
-                                                        Details
-                                                    </button>
-                                                </div>
-                                            </td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-                    </>
-                ) : null}
-            </div>
-
-            {cancelDialogSubmission && (
-                <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-                    <div className="bg-white rounded-2xl w-full max-w-md p-6 border border-gray-100 shadow-2xl">
-                        <h3 className="text-lg font-black text-[#1E2761] mb-2">Cancel OD Request?</h3>
-                        <p className="text-sm text-gray-600 mb-6">
-                            This action cannot be undone. The request will move to cancelled status.
-                        </p>
-                        <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-3">
-                            <button
-                                onClick={closeCancelDialog}
-                                disabled={Boolean(cancelLoadingId)}
-                                className="px-4 py-2 rounded-lg border border-gray-200 text-gray-700 font-semibold hover:bg-gray-50 disabled:opacity-50"
+                        {/* Event Filter */}
+                        <div className="flex-1 min-w-[200px]">
+                            <label className="block text-xs font-bold text-gray-500 uppercase mb-1">Event</label>
+                            <select
+                                className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:ring-2 focus:ring-[#1E2761]/20 focus:outline-none"
+                                value={filterEvent}
+                                onChange={(e) => setFilterEvent(e.target.value)}
                             >
-                                Keep Request
-                            </button>
-                            <button
-                                onClick={confirmCancel}
-                                disabled={Boolean(cancelLoadingId)}
-                                className="px-4 py-2 rounded-lg bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-50"
-                            >
-                                {cancelLoadingId ? "Cancelling..." : "Yes, Cancel"}
-                            </button>
+                                <option value="">All Events</option>
+                                {eventsList.map((event) => (
+                                    <option key={event.$id} value={event.$id}>{event.event_name}</option>
+                                ))}
+                            </select>
                         </div>
                     </div>
-                </div>
+
+                    {/* Faculty Overview Table */}
+                    <div className="bg-white rounded-2xl border border-gray-100 overflow-hidden shadow-sm">
+                        {filteredSubmissions.length === 0 ? (
+                            <div className="p-12 text-center">
+                                <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-4 text-gray-400">
+                                    <Icons.Certificate />
+                                </div>
+                                <h3 className="text-lg font-bold text-gray-700 mb-2">No Submissions Found</h3>
+                                <p className="text-gray-500">No student proof submissions matched your filters.</p>
+                            </div>
+                        ) : (
+                            <div className="overflow-x-auto">
+                                <table className="w-full min-w-[800px]">
+                                    <thead className="bg-[#F8F9FA] border-b border-gray-100">
+                                        <tr>
+                                            <th className="px-6 py-4 text-left text-xs font-bold text-gray-500 uppercase">Student</th>
+                                            <th className="px-6 py-4 text-left text-xs font-bold text-gray-500 uppercase">Department</th>
+                                            <th className="px-6 py-4 text-left text-xs font-bold text-gray-500 uppercase">Event</th>
+                                            <th className="px-6 py-4 text-left text-xs font-bold text-gray-500 uppercase">Certificate</th>
+                                            <th className="px-6 py-4 text-left text-xs font-bold text-gray-500 uppercase">Geo-Tag Image</th>
+                                            <th className="px-6 py-4 text-left text-xs font-bold text-gray-500 uppercase">Prize Winning</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-gray-50">
+                                        {filteredSubmissions.map(part => {
+                                            const student = studentsMap[part.student_id];
+                                            const event = eventsMap[part.event_id];
+                                            return (
+                                                <tr key={part.$id} className="hover:bg-gray-50 transition-colors">
+                                                    <td className="px-6 py-4">
+                                                        <div className="text-sm font-bold text-gray-800">{student?.name || "Unknown Student"}</div>
+                                                        <div className="text-xs text-gray-400">{student?.roll_no || ""}</div>
+                                                    </td>
+                                                    <td className="px-6 py-4 text-sm text-gray-600">
+                                                        {student?.department || "N/A"}
+                                                    </td>
+                                                    <td className="px-6 py-4 text-sm font-medium text-gray-800">
+                                                        {event?.event_name || "Unknown Event"}
+                                                    </td>
+                                                    <td className="px-6 py-4 text-sm">
+                                                        {part.certificate_id ? (
+                                                            <button
+                                                                onClick={() => viewFile(part.certificate_id)}
+                                                                className="text-indigo-600 font-semibold hover:underline flex items-center gap-1.5"
+                                                            >
+                                                                <Icons.Attachment />
+                                                                View
+                                                            </button>
+                                                        ) : <span className="text-gray-400">None</span>}
+                                                    </td>
+                                                    <td className="px-6 py-4 text-sm">
+                                                        {part.geo_tag_image_id ? (
+                                                            <button
+                                                                onClick={() => viewFile(part.geo_tag_image_id)}
+                                                                className="text-indigo-600 font-semibold hover:underline flex items-center gap-1.5"
+                                                            >
+                                                                <Icons.Attachment />
+                                                                View
+                                                            </button>
+                                                        ) : <span className="text-gray-400">None</span>}
+                                                    </td>
+                                                    <td className="px-6 py-4 text-sm font-bold">
+                                                        {part.has_prize ? (
+                                                            <span className="inline-flex rounded-full bg-amber-100 text-amber-800 px-2.5 py-1 text-xs font-bold uppercase tracking-wider">
+                                                                {part.prize_details}
+                                                            </span>
+                                                        ) : <span className="text-gray-400">No Prize</span>}
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+                    </div>
+                </>
             )}
         </div>
     );
