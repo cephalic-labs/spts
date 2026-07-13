@@ -9,6 +9,11 @@ import { Icons } from "@/components/layout";
 import Pagination from "@/components/ui/Pagination";
 import { DEPARTMENTS_LIST } from "@/lib/dbConfig";
 import { usePaginatedData } from "@/lib/hooks/usePaginatedData";
+import { client } from "@/lib/appwrite";
+import { Storage } from "appwrite";
+
+const storage = new Storage(client);
+const BUCKET_ID = "sece-spts";
 
 // Chart.js imports
 import {
@@ -551,6 +556,12 @@ export default function ParticipationsPageContent({ role }) {
                                                 Status
                                             </th>
                                             <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
+                                                Certificate / Geo-Tag
+                                            </th>
+                                            <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
+                                                Prize
+                                            </th>
+                                            <th className="px-6 py-4 text-left text-xs font-bold tracking-wider text-gray-500 uppercase">
                                                 Date
                                             </th>
                                         </tr>
@@ -558,6 +569,11 @@ export default function ParticipationsPageContent({ role }) {
                                     <tbody className="divide-y divide-gray-50">
                                         {participations.map((part) => {
                                             const student = getStudentInfo(part.student_id);
+                                            const viewFile = (fileId) => {
+                                                if (!fileId) return;
+                                                const url = storage.getFileView(BUCKET_ID, fileId);
+                                                window.open(url, "_blank");
+                                            };
                                             return (
                                                 <tr key={part.$id} className="transition-colors hover:bg-gray-50">
                                                     <td className="px-6 py-4 text-sm font-medium text-gray-600">
@@ -587,6 +603,38 @@ export default function ParticipationsPageContent({ role }) {
                                                         }`}>
                                                             {part.status}
                                                         </span>
+                                                    </td>
+                                                    <td className="px-6 py-4 text-xs font-semibold">
+                                                        <div className="flex flex-col gap-1 text-[11px]">
+                                                            {part.certificate_id ? (
+                                                                <button
+                                                                    onClick={() => viewFile(part.certificate_id)}
+                                                                    className="text-indigo-600 hover:underline text-left font-bold"
+                                                                >
+                                                                    📜 Certificate
+                                                                </button>
+                                                            ) : null}
+                                                            {part.geo_tag_image_id ? (
+                                                                <button
+                                                                    onClick={() => viewFile(part.geo_tag_image_id)}
+                                                                    className="text-indigo-600 hover:underline text-left font-bold"
+                                                                >
+                                                                    📍 Geo-Tag Image
+                                                                </button>
+                                                            ) : null}
+                                                            {!part.certificate_id && !part.geo_tag_image_id ? (
+                                                                <span className="text-gray-400 font-normal">None</span>
+                                                            ) : null}
+                                                        </div>
+                                                    </td>
+                                                    <td className="px-6 py-4 text-xs font-black uppercase tracking-wider">
+                                                        {part.has_prize ? (
+                                                            <span className="inline-flex rounded-full bg-amber-100 text-amber-800 px-2.5 py-1 text-[10px] font-bold">
+                                                                {part.prize_details}
+                                                            </span>
+                                                        ) : (
+                                                            <span className="text-gray-400 font-normal">No Prize</span>
+                                                        )}
                                                     </td>
                                                     <td className="px-6 py-4 text-xs text-gray-400">
                                                         {part.$createdAt ? new Date(part.$createdAt).toLocaleDateString() : "N/A"}

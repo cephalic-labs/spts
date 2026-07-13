@@ -6,6 +6,7 @@ import { getPageConfig, getAllStaticParams } from "@/lib/pageConfig";
 import {
     EventsPageContent,
     SubmissionsPageContent,
+    RequestsPageContent,
     ApprovalsPageContent,
     StudentsPageContent,
     FacultyPageContent,
@@ -49,6 +50,8 @@ export default async function CatchAllPage({ params }) {
                 return <EventsPageContent role={role} />;
             case "submissions":
                 return <SubmissionsPageContent role={role} />;
+            case "requests":
+                return <RequestsPageContent role={role} />;
             case "approvals":
                 return <ApprovalsPageContent role={role} />;
             case "students":
