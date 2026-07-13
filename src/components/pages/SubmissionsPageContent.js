@@ -188,7 +188,7 @@ export default function SubmissionsPageContent({ role }) {
                 setEventsMap(map);
             }
         } catch (err) {
-            setError("Failed to load submissions. Please try again.");
+            setError("Failed to load requests. Please try again.");
             console.error(err);
         } finally {
             setLoading(false);
@@ -292,9 +292,9 @@ export default function SubmissionsPageContent({ role }) {
             {/* Header */}
             <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4 mb-8">
                 <div>
-                    <h1 className="text-2xl font-bold text-[#1E2761]">Submissions</h1>
+                    <h1 className="text-2xl font-bold text-[#1E2761]">Requests</h1>
                     <p className="text-gray-500 text-sm mt-1">
-                        {role === "student" ? "Your OD requests" : "All student submissions"}
+                        {role === "student" ? "Your OD requests" : "All student requests"}
                     </p>
                 </div>
                 {canCreateSubmission && (
@@ -433,16 +433,16 @@ export default function SubmissionsPageContent({ role }) {
                 </div>
             )}
 
-            {/* Submissions Table */}
+            {/* Requests Table */}
             <div className="bg-white rounded-2xl border border-gray-100 overflow-hidden">
                 {filteredSubmissions.length === 0 && !error ? (
                     <div className="p-12 text-center">
                         <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-4">
                             <Icons.Submissions />
                         </div>
-                        <h3 className="text-lg font-bold text-gray-700 mb-2">No Submissions Found</h3>
+                        <h3 className="text-lg font-bold text-gray-700 mb-2">No Requests Found</h3>
                         <p className="text-gray-500">
-                            {role === "student" ? "Submit your first OD request using the 'New Request' button above." : (filterDept ? `No submissions found for ${filterDept} department.` : "No submissions to display.")}
+                            {role === "student" ? "Submit your first OD request using the 'New Request' button above." : (filterDept ? `No requests found for ${filterDept} department.` : "No requests to display.")}
                         </p>
                     </div>
                 ) : filteredSubmissions.length > 0 ? (

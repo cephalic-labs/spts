@@ -6,7 +6,7 @@ import { VALID_ROLES } from "./dbConfig";
 export const pageConfig = {
     // Sudo pages
     "sudo/events": { title: "Events", description: "Manage all system events.", icon: "Events" },
-    "sudo/submissions": { title: "Submissions", description: "View all participation submissions.", icon: "Submissions" },
+    "sudo/submissions": { title: "Requests", description: "View all participation requests.", icon: "Submissions" },
     "sudo/approvals": { title: "Approvals", description: "Review and approve pending submissions.", icon: "Approvals" },
     "sudo/students": { title: "Students", description: "Manage student records.", icon: "Students" },
     "sudo/participations": { title: "Participations", description: "Track student event participation records.", icon: "Clipboard" },
@@ -17,7 +17,7 @@ export const pageConfig = {
 
     // Admin pages
     "admin/events": { title: "Events", description: "Manage events.", icon: "Events" },
-    "admin/submissions": { title: "Submissions", description: "View submissions.", icon: "Submissions" },
+    "admin/submissions": { title: "Requests", description: "View requests.", icon: "Submissions" },
     "admin/approvals": { title: "Approvals", description: "Review approvals.", icon: "Approvals" },
     "admin/students": { title: "Students", description: "Manage students.", icon: "Students" },
     "admin/participations": { title: "Participations", description: "Track student event participation records.", icon: "Clipboard" },
@@ -26,7 +26,7 @@ export const pageConfig = {
 
     // Advisor pages
     "advisor/events": { title: "Events", description: "View events.", icon: "Events" },
-    "advisor/submissions": { title: "Submissions", description: "Review student submissions.", icon: "Submissions" },
+    "advisor/submissions": { title: "Requests", description: "Review student requests.", icon: "Submissions" },
     "advisor/approvals": { title: "Approvals", description: "Approve submissions.", icon: "Approvals" },
     "advisor/students": { title: "Students", description: "View your students.", icon: "Students" },
     "advisor/participations": { title: "Participations", description: "Track student event participation records.", icon: "Clipboard" },
@@ -35,7 +35,7 @@ export const pageConfig = {
 
     // Coordinator pages
     "coordinator/events": { title: "Events", description: "Coordinate events.", icon: "Events" },
-    "coordinator/submissions": { title: "Submissions", description: "View department submissions.", icon: "Submissions" },
+    "coordinator/submissions": { title: "Requests", description: "View department requests.", icon: "Submissions" },
     "coordinator/approvals": { title: "Approvals", description: "Final approvals.", icon: "Approvals" },
     "coordinator/students": { title: "Students", description: "View students.", icon: "Students" },
     "coordinator/participations": { title: "Participations", description: "Track student event participation records.", icon: "Clipboard" },
@@ -45,7 +45,7 @@ export const pageConfig = {
 
     // HOD pages
     "hod/events": { title: "Events", description: "Department events.", icon: "Events" },
-    "hod/submissions": { title: "Submissions", description: "View submissions.", icon: "Submissions" },
+    "hod/submissions": { title: "Requests", description: "View requests.", icon: "Submissions" },
     "hod/approvals": { title: "Approvals", description: "Department approvals.", icon: "Approvals" },
     "hod/students": { title: "Students", description: "Department students.", icon: "Students" },
     "hod/participations": { title: "Participations", description: "Track student event participation records.", icon: "Clipboard" },
@@ -55,7 +55,7 @@ export const pageConfig = {
 
     // Mentor pages
     "mentor/events": { title: "Events", description: "View events.", icon: "Events" },
-    "mentor/submissions": { title: "Submissions", description: "Mentee submissions.", icon: "Submissions" },
+    "mentor/submissions": { title: "Requests", description: "Mentee requests.", icon: "Submissions" },
     "mentor/approvals": { title: "Approvals", description: "Approve submissions.", icon: "Approvals" },
     "mentor/students": { title: "Students", description: "Your mentees.", icon: "Students" },
     "mentor/participations": { title: "Participations", description: "Track student event participation records.", icon: "Clipboard" },
@@ -63,7 +63,7 @@ export const pageConfig = {
 
     // Principal pages
     "principal/events": { title: "Events", description: "Institution events.", icon: "Events" },
-    "principal/submissions": { title: "Submissions", description: "All submissions.", icon: "Submissions" },
+    "principal/submissions": { title: "Requests", description: "All requests.", icon: "Submissions" },
     "principal/approvals": { title: "Approvals", description: "Institution approvals.", icon: "Approvals" },
     "principal/students": { title: "Students", description: "All students.", icon: "Students" },
     "principal/participations": { title: "Participations", description: "Track student event participation records.", icon: "Clipboard" },
@@ -72,7 +72,7 @@ export const pageConfig = {
 
     // Student pages
     "student/events": { title: "Events", description: "Browse events.", icon: "Events" },
-    "student/submissions": { title: "Submissions", description: "Your submissions.", icon: "Submissions" },
+    "student/submissions": { title: "Requests", description: "Your requests.", icon: "Submissions" },
     "student/settings": { title: "Settings", description: "Your settings.", icon: "Settings" },
 };
 
