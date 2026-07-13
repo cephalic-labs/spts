@@ -18,7 +18,7 @@ import {
   searchStudentsByRollNo,
 } from "@/lib/services/studentService";
 import { getFaculties } from "@/lib/services/facultyService";
-import { OD_STATUS, OD_CATEGORY_FIELDS } from "@/lib/dbConfig";
+import { OD_STATUS, OD_CATEGORY_FIELDS, DEPARTMENTS_LIST } from "@/lib/dbConfig";
 
 function normalizeDateOnly(value) {
   if (!value) return "";
@@ -93,6 +93,7 @@ export default function CreateODModal({ isOpen, onClose, onSuccess }) {
   const [teamSearchResults, setTeamSearchResults] = useState([]);
   const [teamSearching, setTeamSearching] = useState(false);
   const [teamSearchFocused, setTeamSearchFocused] = useState(false);
+  const [selectedDepartment, setSelectedDepartment] = useState("all");
 
   const [formData, setFormData] = useState({
     event_id: "",
@@ -144,30 +145,19 @@ export default function CreateODModal({ isOpen, onClose, onSuccess }) {
           setFormData((prev) => ({ ...prev, mentor_id: student.mentor_id }));
         }
 
-        // Fetch potential mentors AND advisors (faculty in same department)
+        // Fetch all potential mentors/advisors/faculty from the database
         setFetchingMentors(true);
         try {
-          const results = await Promise.allSettled([
-            getFaculties({ department: student.department, role: "mentor" }),
-            getFaculties({ department: student.department, role: "advisor" }),
-          ]);
+          // Fetch up to 1000 faculty members (effectively getting all)
+          const response = await getFaculties({}, 1000);
+          const allFaculty = response.documents || [];
+          setMentors(allFaculty);
 
-          const combined = [];
-          for (const result of results) {
-            if (result.status === "fulfilled") {
-              combined.push(...(result.value.documents || []));
-            }
-          }
-
-          // Filters duplicates based on $id
-          const uniqueFaculty = Array.from(
-            new Map(combined.map((item) => [item.$id, item])).values(),
-          );
-          setMentors(uniqueFaculty);
+          let initialDept = student.department || "all";
 
           // Ensure form uses $id even if student profile has faculty_id (legacy)
           if (student.mentor_id) {
-            const assignedMentor = uniqueFaculty.find(
+            const assignedMentor = allFaculty.find(
               (f) =>
                 f.faculty_id === student.mentor_id ||
                 f.$id === student.mentor_id,
@@ -177,8 +167,12 @@ export default function CreateODModal({ isOpen, onClose, onSuccess }) {
                 ...prev,
                 mentor_id: assignedMentor.$id,
               }));
+              if (assignedMentor.department) {
+                initialDept = assignedMentor.department;
+              }
             }
           }
+          setSelectedDepartment(initialDept);
         } catch (err) {
           console.error("Failed to fetch faculty:", err);
           setMentors([]);
@@ -260,6 +254,7 @@ export default function CreateODModal({ isOpen, onClose, onSuccess }) {
       setTeamMembers([]);
       setTeamSearchQuery("");
       setTeamSearchResults([]);
+      setSelectedDepartment("all");
       loadEvents();
       loadStudentInfo();
       loadParticipationInfo();
@@ -324,6 +319,12 @@ export default function CreateODModal({ isOpen, onClose, onSuccess }) {
       participatedEventIds.has(event.$id) &&
       !pendingEventsRequest.has(event.$id),
   );
+  const filteredMentors = mentors.filter((faculty) => {
+    if (selectedDepartment && selectedDepartment !== "all") {
+      return faculty.department === selectedDepartment;
+    }
+    return true;
+  });
   const isDataLoading =
     studentDataLoading ||
     fetchingEvents ||
@@ -699,45 +700,64 @@ export default function CreateODModal({ isOpen, onClose, onSuccess }) {
             />
           </div>
 
-          <div>
-            <label className="mb-2 block text-xs font-black tracking-widest text-gray-400 uppercase">
-              Select Mentor / Class Advisor
-            </label>
-            <select
-              required
-              className="w-full rounded-xl border border-gray-100 bg-gray-50 px-4 py-3 font-medium focus:ring-2 focus:ring-[#1E2761]/20 focus:outline-none"
-              value={formData.mentor_id}
-              onChange={(e) =>
-                setFormData({ ...formData, mentor_id: e.target.value })
-              }
-            >
-              <option value="">
-                {fetchingMentors
-                  ? "Loading mentors..."
-                  : "Select your mentor or advisor..."}
-              </option>
-              {mentors.map((faculty) => (
-                <option key={faculty.$id} value={faculty.$id}>
-                  {faculty.name} (
-                  {String(faculty.role || "")
-                    .charAt(0)
-                    .toUpperCase() + String(faculty.role || "").slice(1)}
-                  , {faculty.department})
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label className="mb-2 block text-xs font-black tracking-widest text-gray-400 uppercase">
+                Filter by Department
+              </label>
+              <select
+                className="w-full rounded-xl border border-gray-100 bg-gray-50 px-4 py-3 font-medium focus:ring-2 focus:ring-[#1E2761]/20 focus:outline-none"
+                value={selectedDepartment}
+                onChange={(e) => setSelectedDepartment(e.target.value)}
+              >
+                <option value="all">All Departments</option>
+                {DEPARTMENTS_LIST.map((dept) => (
+                  <option key={dept} value={dept}>
+                    {dept}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-2 block text-xs font-black tracking-widest text-gray-400 uppercase">
+                Select Mentor / Class Advisor
+              </label>
+              <select
+                required
+                className="w-full rounded-xl border border-gray-100 bg-gray-50 px-4 py-3 font-medium focus:ring-2 focus:ring-[#1E2761]/20 focus:outline-none"
+                value={formData.mentor_id}
+                onChange={(e) =>
+                  setFormData({ ...formData, mentor_id: e.target.value })
+                }
+              >
+                <option value="">
+                  {fetchingMentors
+                    ? "Loading mentors..."
+                    : "Select your mentor or advisor..."}
                 </option>
-              ))}
-            </select>
-            {!fetchingMentors && mentors.length === 0 && studentData && (
-              <p className="mt-1 text-xs text-amber-600">
-                No mentors/advisors found for your department (
-                {studentData.department}). Contact your coordinator.
-              </p>
-            )}
-            {mentors.length > 0 && (
-              <p className="mt-1 text-xs text-gray-400">
-                This faculty member will be the first to approve your OD.
-              </p>
-            )}
+                {filteredMentors.map((faculty) => (
+                  <option key={faculty.$id} value={faculty.$id}>
+                    {faculty.name} (
+                    {String(faculty.role || "")
+                      .charAt(0)
+                      .toUpperCase() + String(faculty.role || "").slice(1)}
+                    , {faculty.department})
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
+          {!fetchingMentors && filteredMentors.length === 0 && (
+            <p className="mt-1 text-xs text-amber-600">
+              No mentors/advisors found for the selected department. Please contact your coordinator.
+            </p>
+          )}
+          {filteredMentors.length > 0 && (
+            <p className="mt-1 text-xs text-gray-400">
+              This faculty member will be the first to approve your OD.
+            </p>
+          )}
 
           {/* Team Request Feature Block */}
           <div
